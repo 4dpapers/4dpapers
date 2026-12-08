@@ -183,7 +183,7 @@ class TemplateExportHandler(BuildHandler):
         self.rate_limit(self.services.build_limiter)
         body = self.json_body()
         name = body.get("template", "academic")
-        if name not in TEMPLATES:
+        if not isinstance(name, str) or name not in TEMPLATES:
             raise ApiError(400, f"Unknown template {name!r}; expected one of {sorted(TEMPLATES)}")
         custom_css = body.get("custom_css") or None
         if custom_css is not None and not isinstance(custom_css, str):
@@ -216,7 +216,9 @@ class CompileStatusHandler(ApiHandler):
         if job is None:
             self.write({"job": None, "state": "idle", "format": None, "log": ""})
             return
-        self.write({"job": job.id, "state": job.state, "format": job.fmt, "log": job.tail(_STATUS_TAIL)})
+        # The names /api/compile and /api/export accept, not publish()'s own.
+        fmt = "interactive" if job.fmt == "preview" else job.fmt
+        self.write({"job": job.id, "state": job.state, "format": fmt, "log": job.tail(_STATUS_TAIL)})
 
 
 def health_payload(cfg) -> tuple[int, dict]:

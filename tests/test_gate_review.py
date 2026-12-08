@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+from pathlib import Path
 
 import pytest
 import tornado.web
@@ -305,6 +306,68 @@ class SmallFindingsTest(ServerTestCase):
         (self.root / "sections").mkdir()
         response = self.post("/api/file", {"path": "sections", "content": "x"})
         assert response.code in (400, 403)
+
+
+class UploadRaceTest(ServerTestCase):
+    """Findings of the publish review: uploads that overlap or break off."""
+
+    def upload(self, name: str, body: bytes, upload_id: str = "race-1"):
+        return self.request("POST", "/upload/file", body=body,
+                            headers={"X-Upload-Id": upload_id, "X-Rel-Path": name})
+
+    def partial_upload(self, name: str, declared: int, sent: bytes, upload_id: str = "race-1") -> socket.socket:
+        """Start an upload, send only part of its body, and leave the connection open."""
+        conn = socket.create_connection(("127.0.0.1", self.get_http_port()), timeout=5)
+        conn.sendall(
+            f"POST /upload/file HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Upload-Id: {upload_id}\r\n"
+            f"X-Rel-Path: {name}\r\nContent-Length: {declared}\r\n\r\n".encode() + sent
+        )
+        self.pump()
+        return conn
+
+    def pump(self, seconds: float = 0.3) -> None:
+        self.io_loop.run_sync(lambda: __import__("asyncio").sleep(seconds))
+
+    def staged(self, name: str, upload_id: str = "race-1") -> Path:
+        return self.root / "state" / "upload_tmp" / upload_id / name
+
+    def test_a_broken_resend_does_not_destroy_the_completed_upload(self):
+        assert self.upload("a.csv", b"1,2,3\n" * 100).code == 200
+        conn = self.partial_upload("a.csv", 100_000, b"partial")
+        conn.close()
+        self.pump()
+        assert self.staged("a.csv").read_bytes() == b"1,2,3\n" * 100
+
+    def test_finish_waits_for_uploads_still_in_flight(self):
+        assert self.upload("done.csv", b"x\n").code == 200
+        conn = self.partial_upload("slow.csv", 100_000, b"first bytes")
+        try:
+            finished = self.post("/upload/finish", {"upload_id": "race-1", "mode": "file"})
+            assert finished.code == 409, finished.body
+            assert not (self.root / "data" / "slow.csv").exists()
+            assert not (self.root / "data" / "done.csv").exists()
+        finally:
+            conn.close()
+        self.pump()
+        # The broken upload is gone; what completed can now be installed.
+        finished = self.post("/upload/finish", {"upload_id": "race-1", "mode": "file"})
+        assert finished.code == 200, finished.body
+        assert sorted(path.name for path in (self.root / "data").iterdir()) == ["done.csv"]
+
+    def test_a_path_that_is_both_file_and_directory_is_a_client_error(self):
+        assert self.upload("a", b"file").code == 200
+        assert self.upload("a/b.csv", b"nested").code in (400, 409)
+        assert self.upload("d/c.csv", b"nested", upload_id="race-2").code == 200
+        assert self.upload("d", b"file", upload_id="race-2").code in (400, 409)
+
+    def test_a_directory_named_like_a_case_file_is_not_a_figure_upload(self):
+        assert self.upload("case/x.foam/inner.txt", b"x").code == 200
+        finished = self.post("/upload/finish", {"upload_id": "race-1", "mode": "figure"})
+        assert finished.code == 400, finished.body
+        assert not (self.root / "data" / "case").exists()
+
+    def test_template_name_of_the_wrong_type_is_a_client_error(self):
+        assert self.post("/api/export-with-template", {"template": ["academic"]}).code == 400
 
 
 class CookieKeyTest(ServerTestCase):

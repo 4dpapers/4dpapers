@@ -179,7 +179,9 @@ class UploadOverLimitTest(UploadTestCase):
             if self.staged_files():
                 break
             await tornado.gen.sleep(0.02)
-        assert self.staged_files() == ["drop_abort/part.vtu"]
+        # Still arriving: held under a temporary name beside its destination.
+        (receiving,) = self.staged_files()
+        assert receiving.startswith("drop_abort/part.vtu.") and receiving != "drop_abort/part.vtu"
         stream.close()
         for _ in range(100):
             if not self.staged_files():

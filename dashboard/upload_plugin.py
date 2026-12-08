@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import functools
 import json
 import os
@@ -17,6 +18,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 import tornado.web
@@ -35,6 +37,10 @@ _PREVIEW_TIMEOUT_S = 300
 # finishes sending and can see the error.
 _REJECTED_DRAIN_S = 30.0
 _NO_TORNADO_CAP = 1 << 62
+# Suffix of a file still being received (followed by a random token).
+_PARTIAL_MARK = ".4dpart-"
+# Uploads being received right now, per staging directory.
+_IN_FLIGHT: collections.Counter[str] = collections.Counter()
 
 _SAFE_UPLOAD_ID = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 
@@ -287,6 +293,8 @@ class UploadFileHandler(ApiHandler):
         super().initialize(**kwargs)
         self._file = None
         self._destination: Path | None = None
+        self._partial: Path | None = None
+        self._staging_key: str | None = None
         self._complete = False
         self._received = 0
         self._rejection: ApiError | None = None
@@ -326,9 +334,20 @@ class UploadFileHandler(ApiHandler):
         destination = (staging_dir / safe_rel).resolve()
         if not destination.is_relative_to(staging_dir.resolve()):
             raise ApiError(400, "path traversal detected")
-        destination.parent.mkdir(parents=True, exist_ok=True)
+        # Received under a name of its own and moved into place when complete:
+        # a resend that breaks off must not destroy the copy already staged.
+        partial = destination.with_name(f"{destination.name}{_PARTIAL_MARK}{uuid.uuid4().hex[:8]}")
+        try:
+            if destination.is_dir():
+                raise IsADirectoryError(destination)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            self._file = open(partial, "wb")
+        except OSError as exc:
+            raise ApiError(409, f"'{rel_path}' clashes with a file or folder already in this upload") from exc
         self._destination = destination
-        self._file = open(destination, "wb")
+        self._partial = partial
+        self._staging_key = str(staging_dir)
+        _IN_FLIGHT[self._staging_key] += 1
 
     def _reject(self) -> None:
         limit_mb = self.cfg.max_upload_bytes // (1024 * 1024)
@@ -354,6 +373,9 @@ class UploadFileHandler(ApiHandler):
         if self._file is not None:
             self._file.close()
             self._file = None
+        if self._partial is not None and self._destination is not None:
+            os.replace(self._partial, self._destination)
+            self._partial = None
         self._complete = True
         self.write({"status": "ok", "bytes": self._received})
 
@@ -364,17 +386,22 @@ class UploadFileHandler(ApiHandler):
         self._discard_partial()
 
     def _discard_partial(self) -> None:
-        """Remove a file whose upload did not complete, and directories that
-        existed only to hold it."""
-        if self._complete or self._destination is None:
-            return
+        """Forget this upload: remove what was received of an incomplete file,
+        and directories that existed only to hold it."""
+        if self._staging_key is not None:
+            _IN_FLIGHT[self._staging_key] -= 1
+            if _IN_FLIGHT[self._staging_key] <= 0:
+                del _IN_FLIGHT[self._staging_key]
+            self._staging_key = None
         if self._file is not None:
             self._file.close()
             self._file = None
-        destination, self._destination = self._destination, None
-        destination.unlink(missing_ok=True)
+        partial, self._partial = self._partial, None
+        if partial is None:
+            return
+        partial.unlink(missing_ok=True)
         staging_root = upload_root(self.cfg.project)
-        for parent in destination.parents:
+        for parent in partial.parents:
             if parent == staging_root or staging_root not in parent.parents:
                 break
             try:
@@ -403,6 +430,8 @@ class UploadFinishHandler(ApiHandler):
         root = upload_root(self.cfg.project)
         sweep_stale_uploads(root, self.cfg.upload_staging_max_age_s)
         staging_dir = root / upload_id
+        if _IN_FLIGHT.get(str(staging_dir)):
+            raise ApiError(409, "Files of this upload are still being received; finish it when they are done.")
         if not staging_dir.is_dir():
             raise ApiError(404, "upload not found")
 
@@ -429,7 +458,9 @@ class UploadFinishHandler(ApiHandler):
         self.write(payload)
 
     def _finish_files(self, staging_dir: Path, replace: bool) -> dict:
-        staged = sorted(path for path in staging_dir.rglob("*") if path.is_file())
+        staged = sorted(
+            path for path in staging_dir.rglob("*") if path.is_file() and _PARTIAL_MARK not in path.name
+        )
         if not staged:
             raise ApiError(400, "No files found")
         suffixes = {path.suffix.lower() for path in staged}
@@ -446,7 +477,7 @@ class UploadFinishHandler(ApiHandler):
         }
 
     async def _finish_figure(self, staging_dir: Path, replace: bool) -> dict:
-        foam_files = sorted(staging_dir.rglob("*.foam"))
+        foam_files = sorted(path for path in staging_dir.rglob("*.foam") if path.is_file())
         if not foam_files:
             raise ApiError(400, _OPENFOAM_ONLY_FIGURE_ERROR)
         staged_foam = foam_files[0]
