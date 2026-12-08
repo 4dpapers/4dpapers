@@ -15,8 +15,11 @@ POINTS = np.array(
     dtype=float,
 )
 CELLS = [("hexahedron", np.array([[0, 1, 2, 3, 4, 5, 6, 7]]))]
-DATA_FORMATS = ["vtu", "vtp", "vtk", "msh", "xdmf", "med"]
-GEOMETRY_FORMATS = ["stl", "obj", "ply"]
+# "msh" is written as Gmsh explicitly: by extension alone meshio picks ANSYS
+# msh, which drops every field.
+DATA_FORMATS = {"vtu": None, "vtp": None, "vtk": None, "msh": "gmsh", "xdmf": None, "med": None}
+# No STL: the mesh is a single hexahedron, and STL only stores triangles.
+GEOMETRY_FORMATS = ["obj", "ply"]
 
 
 def build_mesh() -> meshio.Mesh:
@@ -38,10 +41,10 @@ def main() -> None:
     mesh = build_mesh()
 
     print("--- Generating files with field data ---")
-    for fmt in DATA_FORMATS:
+    for fmt, file_format in DATA_FORMATS.items():
         try:
             filename = f"test_data.{fmt}"
-            mesh.write(filename)
+            mesh.write(filename, file_format=file_format)
             print(f"Created {filename}")
         except Exception as exc:
             print(f"Failed to create {fmt}: {exc}")

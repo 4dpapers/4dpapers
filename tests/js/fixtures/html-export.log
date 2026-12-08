@@ -1,0 +1,26 @@
+Scanning 2 .qmd file(s) in /workspace
+fig-slab: up to date — skipping.
+pan: up to date — skipping.
+
+[1mpandoc --output main-standalone.html[22m
+  to: html
+  standalone: true
+  section-divs: true
+  html-math-method: mathjax
+  wrap: none
+  default-image-extension: png
+  variables: {}
+  
+[1mmetadata[22m
+  document-css: false
+  link-citations: true
+  date-format: long
+  lang: en
+  title: Smoke paper
+  
+Injecting 3 4D figures into main-standalone.html...
+Successfully injected figures into 1 HTML file(s).
+Cache-busted local image URLs in 1 HTML file(s).
+Rendered HTML signing disabled or no HTML outputs found.
+
+Output created: _output/main-standalone.html

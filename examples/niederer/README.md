@@ -19,3 +19,6 @@ FOURD_WORKSPACE=./examples/niederer docker compose up
 ```
 
 Then open `http://localhost:5006` and compile `main.qmd` from the dashboard.
+
+Without Docker, see `PREVIEW.md` for rendering it with the `fourdpapers`
+command.

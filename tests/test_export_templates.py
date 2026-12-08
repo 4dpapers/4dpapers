@@ -1,22 +1,26 @@
 """Tests for the HTML export template engine."""
 from __future__ import annotations
 
+import base64
 import re
+from pathlib import Path
 
 import pytest
 
-from fourdpaper import export_templates as mod
+from fourdpapers.publish import templates as mod
 
 
 REMOTE_RE = re.compile(r"https?://", re.IGNORECASE)
+FONTS_DIR = Path(__file__).parent.parent / "dashboard" / "static" / "vendor" / "fonts"
+PRESETS = ["academic", "modern", "compact", "preprint"]
 
 
 @pytest.mark.parametrize("name", ["academic", "modern", "compact", "preprint"])
 def test_template_contains_no_remote_urls(name):
     """Offline export must not reach the network.
 
-    dashboard/compile_plugin.py rejects remote subresources during offline
-    PDF export, so any remote reference here breaks that path outright.
+    The publish validators reject remote subresources during offline
+    export, so any remote reference here breaks that path outright.
     Matches bare `@import "https://..."` as well as url()-wrapped forms.
     """
     css = mod.TEMPLATES[name]
@@ -115,3 +119,48 @@ def test_figure_index_escapes_caption_markup():
     out = mod.inject_figure_index(html_doc)
     assert "<script>alert(1)</script>" not in out
     assert "&lt;script&gt;" in out
+
+
+@pytest.mark.parametrize("name", PRESETS)
+def test_every_family_a_preset_names_first_is_embedded(name):
+    """A preset that names a web font must ship it, or it renders in a fallback."""
+    css = mod.TEMPLATES[name]
+    leading_families = set(re.findall(r"font-family:\s*'([^']+)'", css))
+    embedded_families = {family for family, _, _, _ in mod.TEMPLATE_FONTS[name]}
+    assert leading_families and leading_families == embedded_families
+
+
+@pytest.mark.parametrize("name", PRESETS)
+def test_embedded_fonts_are_the_vendored_files(name):
+    html = "<html><head><title>t</title></head><body></body></html>"
+    out = mod.apply_template(html, template=name, fonts_dir=FONTS_DIR)
+    faces = re.findall(
+        r"@font-face \{\s*font-family: '([^']+)';\s*font-style: (\w+);\s*font-weight: (\d+);"
+        r"\s*font-display: swap;\s*src: url\(data:font/woff2;base64,([A-Za-z0-9+/=]+)\) format\('woff2'\);",
+        out,
+    )
+    assert len(faces) == len(mod.TEMPLATE_FONTS[name])
+    for (family, weight, style, file_name), face in zip(mod.TEMPLATE_FONTS[name], faces):
+        assert face[:3] == (family, style, str(weight))
+        data = base64.b64decode(face[3])
+        assert data == (FONTS_DIR / file_name).read_bytes()
+        assert data[:4] == b"wOF2"
+    assert out.index('id="fourd-template-fonts"') < out.index('id="fourd-template-preset"') < out.index("</head>")
+    assert not REMOTE_RE.findall(out)
+
+
+def test_without_a_fonts_directory_no_font_block_is_emitted():
+    out = mod.apply_template("<html><head></head><body></body></html>", template="academic")
+    assert "fourd-template-fonts" not in out and "@font-face" not in out
+
+
+def test_custom_preset_embeds_no_fonts():
+    out = mod.apply_template(
+        "<html><head></head><body></body></html>", template="custom", fonts_dir=FONTS_DIR
+    )
+    assert "@font-face" not in out
+
+
+def test_a_missing_font_file_is_an_error_not_a_silent_fallback(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        mod.apply_template("<html><head></head><body></body></html>", template="modern", fonts_dir=tmp_path)

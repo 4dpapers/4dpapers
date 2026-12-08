@@ -26,13 +26,17 @@ committing the full generated HTML output.
 
 ## Live Render
 
-The live static render is published by the GitHub Pages workflow in
-[.github/workflows/example-preview-pages.yml](/Users/simaocastro/4Dpapers/.github/workflows/example-preview-pages.yml:1).
+The live render is published by the GitHub Pages workflow in
+[.github/workflows/example-preview-pages.yml](../../.github/workflows/example-preview-pages.yml).
 
-Locally, regenerate the example with:
+Locally, from the repository root with the package installed
+(`venv/bin/pip install -e .`), render a copy so the example directory stays
+clean:
 
 ```bash
-COMPOSE_PROJECT_NAME=4dpapers-niederer FOURD_WORKSPACE=./examples/niederer FOURD_APP_PUBLISH=5007:5006 docker compose up -d 4dpapers
-COMPOSE_PROJECT_NAME=4dpapers-niederer FOURD_WORKSPACE=./examples/niederer FOURD_APP_PUBLISH=5007:5006 docker compose exec 4dpapers quarto render main.qmd --to html
-COMPOSE_PROJECT_NAME=4dpapers-niederer FOURD_WORKSPACE=./examples/niederer FOURD_APP_PUBLISH=5007:5006 docker compose down
+cp -R examples/niederer /tmp/niederer
+venv/bin/fourdpapers init /tmp/niederer
+venv/bin/fourdpapers render /tmp/niederer/main.qmd --to html
 ```
+
+The result is one self-contained file, `/tmp/niederer/_output/main-standalone.html`.

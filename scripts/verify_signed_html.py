@@ -7,9 +7,7 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-from dashboard.document_signing import verify_signed_html_file
+from fourdpapers.signing import verify_signed_html_file
 
 
 def main() -> int:

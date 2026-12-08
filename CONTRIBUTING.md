@@ -15,23 +15,37 @@ model.
 
 ## Development checks
 
-Use Python 3.11. Install the test dependencies, then run:
+Use Python 3.11 or newer (the image and CI run 3.11). You also need
+[Quarto](https://quarto.org) 1.8.27, Node, Lua 5.4 and, for the PDF tests,
+`lualatex`. Install the package and the test dependencies, then run the suite
+and the linter:
 
 ```bash
-python -m pip install -r requirements-e2e.txt
-python -m pytest -q
+python3 -m venv venv
+venv/bin/pip install -r requirements-e2e.txt
+venv/bin/pip install -e .
+PYVISTA_OFF_SCREEN=true venv/bin/python -m pytest -q -p no:cacheprovider
+venv/bin/pip install ruff
+venv/bin/ruff check fourdpapers dashboard
 ```
 
-Quarto rendering must be tested inside the 4Dpapers Docker service, because the
-repository extension resolves to `/app/_extensions` in that environment:
+The browser tests use Google Chrome if it is installed, else Playwright's
+Chromium (`venv/bin/python -m playwright install chromium`), and skip without
+either. `tests/e2e/smoke_deployment.sh` builds the Docker image and checks a
+deployment end to end.
+
+Tests execute real code against real files: no assertions on source text and
+no mock-only tests. A bug fix comes with a test that fails without it. Add a
+small redistributable fixture when changing a format reader, and update the
+format table in `AGENTS.md` only once the new path is tested.
+
+After editing anything under `dashboard/static/`, refresh the asset stamps:
 
 ```bash
-docker compose exec -T 4dpapers quarto render main.qmd --to html
+venv/bin/python tests/test_frontend_assets.py stamp
 ```
 
-Add a small redistributable fixture and regression test when changing a format
-reader. Update `AGENTS.md` and the public evidence tier only after the new path
-is repeatably tested.
+`AGENTS.md` is the reference for the layout of the code.
 
 ## Pull requests
 

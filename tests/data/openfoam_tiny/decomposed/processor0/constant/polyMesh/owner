@@ -1,0 +1,19 @@
+FoamFile
+{
+    version     2.0;
+    format      ascii;
+    class       labelList;
+    note        "nPoints: 8 nCells: 1 nFaces: 6 nInternalFaces: 0";
+    location    "constant/polyMesh";
+    object      owner;
+}
+
+6
+(
+0
+0
+0
+0
+0
+0
+)

@@ -6,19 +6,17 @@ import argparse
 import json
 from pathlib import Path
 
-from data_loader import SimulationData
+from fourdpapers.readers import open_dataset
 
 
 def export_series(source_case: Path, output_dir: Path, base_name: str = "niederer") -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    sim = SimulationData(str(source_case)).load()
+    sim = open_dataset(source_case)
     entries: list[dict[str, float | str]] = []
 
     for index, time_value in enumerate(sim.time_steps):
-        mesh = sim.get_mesh(index)
-        if mesh is None:
-            raise RuntimeError(f"Missing mesh for step {index} at time {time_value}")
+        mesh = sim.mesh(index)
 
         surface = mesh.extract_surface(algorithm="dataset_surface")
         for field_name in ("vtkOriginalPointIds", "vtkOriginalCellIds"):

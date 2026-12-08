@@ -21,7 +21,7 @@ The browser also downloads the standalone document. Stopping the launcher
 removes the container and temporary workspace, including QMD, Quarto cache,
 state, media, and intermediate output.
 
-Quick routes are opt-in. `serve.py` loads them only when
+Quick routes are opt-in. The server loads them only when
 `FOURD_QUICK_TARGET` is set, so the normal dashboard continues to return 404
 for `/quick.html` and `/api/quick-target`.
 
@@ -42,10 +42,10 @@ another dedicated location with:
   --output-dir /path/to/exports
 ```
 
-Set `IMAGE=ghcr.io/4dpapers/4dpapers:0.1.1` to use the tagged image once it is
-published. Use `--no-browser` for automation.
+Set `IMAGE=ghcr.io/4dpapers/4dpapers:<version>` to use a published image
+instead of the local build. Use `--no-browser` for automation.
 
-## 2026-07-14 verification
+## Verification of 2026-07-14 (version 0.1.1; not repeated since)
 
 - Unit and integration subset: `30 passed, 1 skipped`.
 - Full regression suite: `403 passed, 11 skipped`.

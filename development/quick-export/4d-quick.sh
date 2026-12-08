@@ -159,8 +159,21 @@ cleanup() {
   echo ""
   echo -e "${YELLOW}Stopping container…${NC}"
   docker stop "$CONTAINER_NAME" &>/dev/null || true
+  # `docker stop` returns before the --rm container is gone, and until then
+  # Docker Desktop (macOS) keeps the source mount and refuses to delete its
+  # mount point. Wait for the container, then retry the removal briefly.
+  for _ in $(seq 1 40); do
+    docker inspect "$CONTAINER_NAME" &>/dev/null || break
+    sleep 0.25
+  done
   if [[ -n "$RUNTIME_WORKSPACE" && -d "$RUNTIME_WORKSPACE" ]]; then
-    rm -rf "$RUNTIME_WORKSPACE"
+    for _ in $(seq 1 20); do
+      rm -rf "$RUNTIME_WORKSPACE" 2>/dev/null && break
+      sleep 0.5
+    done
+    if [[ -e "$RUNTIME_WORKSPACE" ]]; then
+      echo -e "${RED}Could not remove the temporary workspace ${RUNTIME_WORKSPACE}${NC}" >&2
+    fi
   fi
   echo -e "${GREEN}✓ Done.${NC}"
   echo -e "${GREEN}Retained HTML: ${OUTPUT_DIR}${NC}"

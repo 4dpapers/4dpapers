@@ -1,106 +1,111 @@
-"""Tests for shared dashboard figure-state helpers."""
+"""Camera, camera-lock and field routes: HTTP in, ``FigureState`` files out."""
 from __future__ import annotations
 
 import json
-from pathlib import Path
 
-from dashboard.figure_state import (
-    is_safe_fig_id,
-    load_json_state,
-    merge_preview_state,
-    parse_4d_image_figures,
-    preview_state_path,
-    validate_colormap_payload,
-    validate_field_payload,
-)
+from fourdpapers.figure_state import FigureState
+from tests.test_server_support import ServerTestCase
 
-
-def test_is_safe_fig_id_accepts_simple_ids():
-    assert is_safe_fig_id("fig-vm") is True
-    assert is_safe_fig_id("fig_vm-01") is True
+CAMERA = {
+    "position": [1, 2, 3],
+    "focal_point": [0, 0, 0],
+    "view_up": [0, 0, 1],
+    "parallel_scale": 0.5,
+    "parallel_projection": 1,
+}
 
 
-def test_is_safe_fig_id_rejects_path_traversal():
-    assert is_safe_fig_id("../../etc/passwd") is False
-    assert is_safe_fig_id("fig/vm") is False
-
-
-def test_preview_state_path_builds_expected_location(tmp_path):
-    path = preview_state_path(tmp_path, "color", "fig-vm")
-    assert path == tmp_path / "state" / "preview_color_fig-vm.json"
-
-
-def test_load_json_state_returns_empty_dict_for_missing(tmp_path):
-    assert load_json_state(tmp_path / "missing.json") == {}
-
-
-def test_load_json_state_returns_empty_dict_for_invalid_json(tmp_path):
-    path = tmp_path / "bad.json"
-    path.write_text("not-json")
-    assert load_json_state(path) == {}
-
-
-def test_merge_preview_state_updates_existing_state(tmp_path):
-    path = tmp_path / "state" / "preview_field_fig-vm.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"field": "Vm"}))
-
-    merged = merge_preview_state(path, {"time": "10"})
-
-    assert merged == {"field": "Vm", "time": "10"}
-    assert json.loads(path.read_text()) == {"field": "Vm", "time": "10"}
-
-
-def test_validate_colormap_payload_filters_invalid_entries():
-    payload = validate_colormap_payload(
-        {
-            "Vm": "coolwarm",
-            "At": "not-a-cmap",
-            "bad": 123,
+class CameraTest(ServerTestCase):
+    def test_saved_camera_is_what_the_renderer_loads(self):
+        response = self.post("/camera/fig-1", CAMERA)
+        assert response.code == 200
+        assert self.data(response) == {"status": "ok", "changed": True}
+        assert FigureState(self.project).load_camera("fig-1") == {
+            "position": [1.0, 2.0, 3.0],
+            "focal_point": [0.0, 0.0, 0.0],
+            "view_up": [0.0, 0.0, 1.0],
+            "parallel_scale": 0.5,
+            "parallel_projection": 1,
         }
-    )
-    assert payload == {"Vm": "coolwarm"}
+
+    def test_unchanged_camera_does_not_rewrite_the_file(self):
+        self.post("/camera/fig-1", CAMERA)
+        path = self.project.camera_path("fig-1")
+        before = path.stat().st_mtime_ns
+        response = self.post("/camera/fig-1", CAMERA)
+        assert self.data(response) == {"status": "ok", "changed": False}
+        assert path.stat().st_mtime_ns == before
+
+    def test_malformed_cameras_are_400_not_500(self):
+        bad_payloads = [
+            {**CAMERA, "view_up": None},
+            {**CAMERA, "position": [1, 2]},
+            {**CAMERA, "position": ["a", "b", "c"]},
+            {**CAMERA, "parallel_scale": "big"},
+            {**CAMERA, "parallel_projection": 7},
+            {"position": [1, 2, 3]},
+            {},
+        ]
+        for payload in bad_payloads:
+            with self.subTest(payload=payload):
+                response = self.post("/camera/fig-1", payload)
+                assert response.code == 400, response.body
+                assert "error" in self.data(response)
+        for raw in ("[1, 2, 3]", "null", "{broken"):
+            with self.subTest(raw=raw):
+                response = self.request(
+                    "POST", "/camera/fig-1", body=raw, headers={"Content-Type": "application/json"}
+                )
+                assert response.code == 400
+        assert not self.project.camera_path("fig-1").exists()
+
+    def test_invalid_figure_ids_are_rejected(self):
+        for fig_id in ("fig.1", "fig%201", "..%2f..%2fetc", "fig$"):
+            with self.subTest(fig_id=fig_id):
+                assert self.post(f"/camera/{fig_id}", CAMERA).code == 400
+                assert self.get(f"/camera-lock/{fig_id}").code == 400
+                assert self.post(f"/field/{fig_id}", {"field": "U"}).code == 400
+        assert list(self.project.state_dir.glob("*.json")) == []
 
 
-def test_validate_field_payload_keeps_only_supported_keys():
-    payload = validate_field_payload(
-        {
-            "field": "Vm",
-            "time": 5,
-            "other": "ignored",
-        }
-    )
-    assert payload == {"field": "Vm", "time": "5"}
+class CameraLockTest(ServerTestCase):
+    def test_lock_defaults_to_unlocked(self):
+        assert self.data(self.get("/camera-lock/fig-1")) == {"locked": False}
+
+    def test_lock_round_trip(self):
+        assert self.data(self.post("/camera-lock/fig-1", {"locked": True})) == {"status": "ok", "locked": True}
+        assert self.data(self.get("/camera-lock/fig-1")) == {"locked": True}
+        assert FigureState(self.project).is_locked("fig-1") is True
+        self.post("/camera-lock/fig-1", {"locked": False})
+        assert self.data(self.get("/camera-lock/fig-1")) == {"locked": False}
+
+    def test_lock_must_be_a_boolean(self):
+        for payload in ({}, {"locked": "yes"}, {"locked": 1}, {"locked": None}):
+            with self.subTest(payload=payload):
+                assert self.post("/camera-lock/fig-1", payload).code == 400
+        assert self.data(self.get("/camera-lock/fig-1")) == {"locked": False}
+
+    def test_corrupt_lock_file_reads_as_unlocked(self):
+        self.write("state/camera_fig-1_lock.json", "{not json")
+        assert self.data(self.get("/camera-lock/fig-1")) == {"locked": False}
 
 
-def test_parse_4d_image_figures_collects_unique_fields(tmp_path):
-    qmd = tmp_path / "paper.qmd"
-    qmd.write_text(
-        '\n'.join(
-            [
-                '{{< 4d-image src="case.foam" field="Vm" id="fig-vm" >}}',
-                '{{< 4d-image src="case.foam" field="Vm" fields="Vm,activationTime" id="fig-vm-2" >}}',
-            ]
-        )
-    )
+class FieldTest(ServerTestCase):
+    def test_field_defaults_to_empty(self):
+        assert self.data(self.get("/field/fig-1")) == {"field": "", "time": ""}
 
-    figures = parse_4d_image_figures(qmd)
+    def test_field_and_time_merge_across_updates(self):
+        assert self.data(self.post("/field/fig-1", {"field": "U"})) == {"status": "ok", "field": "U"}
+        assert self.data(self.post("/field/fig-1", {"time": 3})) == {"status": "ok", "field": "U", "time": "3"}
+        assert self.data(self.get("/field/fig-1")) == {"field": "U", "time": "3"}
+        on_disk = json.loads(self.project.field_path("fig-1").read_text())
+        assert on_disk == {"field": "U", "time": "3"}
+        assert FigureState(self.project).load_field("fig-1") == {"field": "U", "time": "3"}
 
-    assert figures == [
-        {"id": "fig-vm", "fields": ["Vm"]},
-        {"id": "fig-vm-2", "fields": ["Vm", "activationTime"]},
-    ]
+    def test_unknown_keys_are_not_stored(self):
+        self.post("/field/fig-1", {"field": "p", "colormap": "jet"})
+        assert json.loads(self.project.field_path("fig-1").read_text()) == {"field": "p"}
 
-
-def test_parse_4d_image_figures_ignores_fenced_examples(tmp_path):
-    qmd = tmp_path / "paper.qmd"
-    qmd.write_text(
-        "```md\n"
-        '{{< 4d-image src="case.foam" field="Vm" id="skip-me" >}}\n'
-        "```\n"
-        '{{< 4d-image src="case.foam" field="Vm" id="use-me" >}}\n'
-    )
-
-    figures = parse_4d_image_figures(qmd)
-
-    assert figures == [{"id": "use-me", "fields": ["Vm"]}]
+    def test_non_object_body_is_400(self):
+        response = self.request("POST", "/field/fig-1", body='"U"', headers={"Content-Type": "application/json"})
+        assert response.code == 400

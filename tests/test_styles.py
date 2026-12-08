@@ -1,210 +1,88 @@
-"""Tests for figure style template loading and resolution."""
+"""Figure style templates: loading `_4dpaper_styles.yml` and resolving a figure's style."""
 from __future__ import annotations
+
+import pytest
+
+from fourdpapers.figures.state import load_styles, resolve_style
+from tests.fixtures.figures import shortcode
+
+CONFIG = {
+    "defaults": {"background": "white", "axis_color": "black", "cmap": "coolwarm"},
+    "styles": {
+        "vm-dark": {
+            "background": "#1a1a2e",
+            "axis_color": "white",
+            "fields": {"Vm": "viridis", "activationTime": "plasma"},
+        },
+        "no-fields": {"background": "#222", "axis_color": "gray", "cmap": "jet"},
+    },
+}
 
 
 class TestLoadStyles:
-    def test_missing_file_returns_empty_dict(self, tmp_path, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.load_styles(tmp_path / "nonexistent.yml")
-        assert result == {}
+    def test_missing_file_means_no_styles(self, tmp_path):
+        assert load_styles(tmp_path / "nonexistent.yml") == {}
 
-    def test_malformed_yaml_returns_empty_dict(self, tmp_path, fourdpaper_hook):
-        bad = tmp_path / "styles.yml"
-        bad.write_text(": bad: yaml: [[[")
-        mod = fourdpaper_hook
-        result = mod.load_styles(bad)
-        assert result == {}
+    @pytest.mark.parametrize("content", [": bad: yaml: [[[", "- just\n- a list\n", ""])
+    def test_unusable_file_means_no_styles(self, tmp_path, content, capsys):
+        path = tmp_path / "styles.yml"
+        path.write_text(content)
+        assert load_styles(path) == {}
+        assert str(path) in capsys.readouterr().err
 
-    def test_valid_file_parses_correctly(self, tmp_path, fourdpaper_hook):
-        yml = tmp_path / "styles.yml"
-        yml.write_text("""
-defaults:
-  background: "white"
-  axis_color: "black"
-  cmap: "coolwarm"
-styles:
-  vm-dark:
-    background: "#1a1a2e"
-    axis_color: "white"
-    fields:
-      Vm: viridis
-""")
-        mod = fourdpaper_hook
-        result = mod.load_styles(yml)
-        assert result["defaults"]["background"] == "white"
-        assert result["styles"]["vm-dark"]["background"] == "#1a1a2e"
-        assert result["styles"]["vm-dark"]["fields"]["Vm"] == "viridis"
+    def test_valid_file(self, tmp_path):
+        path = tmp_path / "styles.yml"
+        path.write_text('styles:\n  vm-dark:\n    background: "#1a1a2e"\n    fields:\n      Vm: viridis\n')
+        assert load_styles(path) == {"styles": {"vm-dark": {"background": "#1a1a2e", "fields": {"Vm": "viridis"}}}}
 
 
 class TestResolveStyle:
-    def _config(self):
-        return {
-            "defaults": {"background": "white", "axis_color": "black", "cmap": "coolwarm"},
-            "styles": {
-                "vm-dark": {
-                    "background": "#1a1a2e",
-                    "axis_color": "white",
-                    "fields": {"Vm": "viridis", "activationTime": "plasma"},
-                },
-                "no-fields": {
-                    "background": "#222",
-                    "axis_color": "gray",
-                    "cmap": "jet",
-                },
-            },
-        }
+    @pytest.mark.parametrize("style, field, expected", [
+        ("vm-dark", "Vm", {"background": "#1a1a2e", "axis_color": "white", "cmap": "viridis"}),
+        ("vm-dark", "Jsi", {"background": "#1a1a2e", "axis_color": "white", "cmap": "coolwarm"}),
+        ("no-fields", "Vm", {"background": "#222", "axis_color": "gray", "cmap": "jet"}),
+        ("", "Vm", {"background": "white", "axis_color": "black", "cmap": "coolwarm"}),
+    ])
+    def test_named_style_overrides_defaults_and_field_overrides_style(self, style, field, expected):
+        assert resolve_style(CONFIG, style, field) == expected
 
-    def test_per_field_cmap_wins(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "vm-dark", "Vm")
-        assert result["cmap"] == "viridis"
+    def test_unknown_style_uses_defaults_and_warns(self, capsys):
+        assert resolve_style(CONFIG, "nonexistent", "Vm")["background"] == "white"
+        assert "nonexistent" in capsys.readouterr().err
 
-    def test_style_cmap_fallback_when_field_not_listed(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "no-fields", "Vm")
-        assert result["cmap"] == "jet"
+    @pytest.mark.parametrize("config", [{}, None, {"defaults": None, "styles": None}])
+    def test_no_config_gives_the_built_in_style(self, config):
+        assert resolve_style(config, "", "Vm") == {"background": "white", "axis_color": "black", "cmap": "coolwarm"}
 
-    def test_defaults_cmap_when_no_style(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "", "Vm")
-        assert result["cmap"] == "coolwarm"
-
-    def test_background_from_named_style(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "vm-dark", "Vm")
-        assert result["background"] == "#1a1a2e"
-
-    def test_axis_color_from_named_style(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "vm-dark", "Vm")
-        assert result["axis_color"] == "white"
-
-    def test_defaults_used_when_style_name_empty(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "", "Vm")
-        assert result["background"] == "white"
-        assert result["axis_color"] == "black"
-
-    def test_unknown_style_name_falls_back_to_defaults(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style(self._config(), "nonexistent", "Vm")
-        assert result["cmap"] == "coolwarm"
-        assert result["background"] == "white"
-
-    def test_empty_config_returns_hard_defaults(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        result = mod.resolve_style({}, "", "Vm")
-        assert result == {"background": "white", "axis_color": "black", "cmap": "coolwarm"}
-
-    def test_transparent_background_normalised_to_white(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        config = {"defaults": {"background": "transparent", "axis_color": "black", "cmap": "coolwarm"}, "styles": {}}
-        result = mod.resolve_style(config, "", "Vm")
-        assert result["background"] == "white"
+    def test_transparent_background_becomes_white(self):
+        assert resolve_style({"defaults": {"background": "transparent"}}, "", "Vm")["background"] == "white"
 
 
-class TestParseShortcodesStyle:
-    def test_style_param_parsed(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        text = '{{< 4d-image src="case.foam" id="fig-vm" field="Vm" style="vm-dark" >}}'
-        result = mod.parse_shortcodes(text)
-        assert len(result) == 1
-        assert result[0]["style"] == "vm-dark"
+class TestStylesReachTheRenderer:
+    STYLES = (
+        "defaults:\n  background: white\n"
+        "styles:\n  dark:\n    background: black\n    fields:\n      Vm: viridis\n"
+    )
 
-    def test_style_defaults_to_empty_string(self, fourdpaper_hook):
-        mod = fourdpaper_hook
-        text = '{{< 4d-image src="case.foam" id="fig-vm" field="Vm" >}}'
-        result = mod.parse_shortcodes(text)
-        assert result[0]["style"] == ""
+    def test_named_style_sets_background_and_field_colour_map(self, paper, screenshots):
+        paper.write("_4dpaper_styles.yml", self.STYLES)
+        paper.write("main.qmd", shortcode("4d-image", id="fig", field="Vm", style="dark"))
 
-    def test_style_key_always_present(self, fourdpaper_hook):
-        """Parsed shortcode dicts always include `style`."""
-        mod = fourdpaper_hook
-        text = '{{< 4d-image src="case.foam" id="fig-vm" >}}'
-        result = mod.parse_shortcodes(text)
-        assert "style" in result[0]
+        assert paper.run().code == 0
 
+        shot = screenshots.for_file("fig.png")
+        assert shot.background == pytest.approx((0.0, 0.0, 0.0))
+        assert shot.mesh["cmap"] == "viridis"
 
-class TestGeneratorsAcceptStyleParams:
-    def test_generate_png_figure_accepts_style_params(self, fourdpaper_hook):
-        """`generate_png_figure` accepts style parameters."""
-        import inspect
-        mod = fourdpaper_hook
-        sig = inspect.signature(mod.generate_png_figure)
-        params = sig.parameters
-        assert "background" in params
-        assert "axis_color" in params
-        assert "cmap" in params
-        assert params["background"].default == "white"
-        assert params["axis_color"].default == "black"
-        assert params["cmap"].default == "coolwarm"
+    def test_editing_the_style_file_rebuilds_the_figures_it_changes(self, paper, screenshots):
+        paper.write("_4dpaper_styles.yml", self.STYLES)
+        paper.write("main.qmd", shortcode("4d-image", id="styled", field="Vm", style="dark")
+                    + shortcode("4d-image", id="plain", field="Vm"))
+        assert paper.run().code == 0
 
-    def test_generate_html_figure_accepts_style_params(self, fourdpaper_hook):
-        """`generate_html_figure` accepts style parameters."""
-        import inspect
-        mod = fourdpaper_hook
-        sig = inspect.signature(mod.generate_html_figure)
-        params = sig.parameters
-        assert "background" in params
-        assert "axis_color" in params
-        assert "cmap" in params
-        assert params["background"].default == "white"
-        assert params["axis_color"].default == "black"
-        assert params["cmap"].default == "coolwarm"
+        screenshots.reset()
+        paper.write("_4dpaper_styles.yml", self.STYLES.replace("background: black", "background: navy"))
+        assert paper.run().code == 0
 
-    def test_generate_png_figure_hardcoded_values_replaced(self, fourdpaper_hook):
-        """`generate_png_figure` does not hardcode style values."""
-        import inspect
-        mod = fourdpaper_hook
-        source = inspect.getsource(mod.generate_png_figure)
-        assert "#1a1a2e" not in source, \
-            "Hardcoded background '#1a1a2e' must be replaced with background param"
-        assert 'cmap="coolwarm"' not in source, \
-            "Hardcoded cmap='coolwarm' in add_mesh call must be replaced with cmap param"
-
-    def test_generate_html_figure_hardcoded_values_replaced(self, fourdpaper_hook):
-        """`generate_html_figure` does not hardcode style values."""
-        import inspect
-        mod = fourdpaper_hook
-        source = inspect.getsource(mod.generate_html_figure)
-        assert "#1a1a2e" not in source, \
-            "Hardcoded background '#1a1a2e' must be replaced with background param"
-        assert 'cmap="coolwarm"' not in source, \
-            "Hardcoded cmap='coolwarm' in add_mesh call must be replaced with cmap param"
-
-
-class TestCacheInvalidationWithStyles:
-    def test_styles_yml_change_triggers_regen(self, tmp_path, fourdpaper_hook):
-        """A newer style file invalidates the cache."""
-        import time
-        mod = fourdpaper_hook
-
-        styles_yml = tmp_path / "_4dpaper_styles.yml"
-        src        = tmp_path / "case.foam"
-        output     = tmp_path / "fig.html"
-
-        styles_yml.write_text("defaults:\n  cmap: coolwarm\n")
-        src.write_text("x")
-        time.sleep(0.02)
-        output.write_text("<html/>")
-        time.sleep(0.02)
-        styles_yml.touch()
-
-        result = mod.is_cache_valid(output, src, extra_deps=[styles_yml])
-        assert result is False
-
-    def test_styles_yml_older_than_output_no_regen(self, tmp_path, fourdpaper_hook):
-        import time
-        mod = fourdpaper_hook
-
-        styles_yml = tmp_path / "_4dpaper_styles.yml"
-        src        = tmp_path / "case.foam"
-        output     = tmp_path / "fig.html"
-
-        styles_yml.write_text("defaults:\n  cmap: coolwarm\n")
-        src.write_text("x")
-        time.sleep(0.02)
-        output.write_text("<html/>")
-
-        result = mod.is_cache_valid(output, src, extra_deps=[styles_yml])
-        assert result is True
+        assert [shot.file.rsplit("/", 1)[-1] for shot in screenshots.shots] == ["styled.png"]
+        assert screenshots.shots[0].background == pytest.approx((0.0, 0.0, 128 / 255))

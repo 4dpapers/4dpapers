@@ -1,4 +1,3 @@
-panel>=1.3.0
 pyyaml>=6.0
 tornado>=6.3
 # vtk stack pinned: trame-vtk >= 2.11 stopped exposing window.renderWindow in the
@@ -9,9 +8,17 @@ vtk==9.6.1
 trame==3.12.0
 trame-vtk==2.10.2
 trame-vuetify==3.2.1
-quarto>=0.1.0
-plotly>=5.0.0
+# Pinned together: plotly 7 needs kaleido >= 1 (which drives a Chrome) for
+# static images and changed the template schema, and broke every 4d-graph in
+# an image that resolved it. Move both on purpose, with the graph tests.
+plotly==6.8.0
 kaleido==0.2.1
+# Video figures (4d-video): imageio writes the MP4 through the PyAV backend.
+imageio>=2.34
+av>=12
+# Quarto runs a paper's Python cells (and any paper that declares
+# `jupyter: python3`) through this kernel.
+ipykernel>=6.0
 cryptography>=41.0.0
 numpy
 # Official images include meshio so the Gmsh, MED, and experimental Abaqus
@@ -21,4 +28,3 @@ meshio==5.3.5
 # tests/test_data_loader.py skipped, which hid the reader rather than
 # testing it.
 h5py>=3.10
-watchdog>=4.0.0

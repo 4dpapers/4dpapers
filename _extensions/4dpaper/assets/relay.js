@@ -1,202 +1,366 @@
-(function(){
+/*
+ * Paper-side runtime. shortcodes.lua inlines this file once into every
+ * rendered paper that contains a figure.
+ *
+ * Figures live in child iframes and talk to this page with postMessage. This
+ * script saves their camera / field / lock state to the dashboard backend,
+ * keeps the frames of a sync panel in step, drives the panel toolbars, and
+ * tells the dashboard (when the paper is shown inside it) that saved figure
+ * state changed.
+ */
+(function () {
+  'use strict';
 
-  /* ── Allowed postMessage origin: the server that served this page ──── */
-  var _SELF_ORIGIN = window.location.origin;
-  var _CAN_PERSIST = /(^|\/)output\//.test(window.location.pathname);
-  function _persist(url, options) {
-    if (_CAN_PERSIST) return fetch(url, options);
-    return Promise.resolve({
-      ok: true,
-      json: function(){ return Promise.resolve({locked:false}); }
+  var FIG_ID = /^[A-Za-z0-9_-]+$/;
+  var MAX_FIELD_NAME = 200;
+  var FRAME_SELECTOR = 'iframe[data-fourd-fig]';
+
+  // The backend only exists when the dashboard serves the paper. An exported
+  // standalone file keeps working (panel sync, local lock) but saves nothing.
+  var CAN_PERSIST = /(^|\/)output\//.test(window.location.pathname);
+
+  // Figure frames share this page's origin (same-origin src or srcdoc). A
+  // file:// page has an opaque origin that cannot be named, hence the wildcard.
+  var PAGE_ORIGIN = /^https?:\/\//.test(window.location.origin) ? window.location.origin : null;
+  var FRAME_ORIGIN = PAGE_ORIGIN || '*';
+
+  function isFigId(value) {
+    return typeof value === 'string' && FIG_ID.test(value);
+  }
+
+  function frameOf(source) {
+    if (!source) return null;
+    var frames = document.querySelectorAll(FRAME_SELECTOR);
+    for (var i = 0; i < frames.length; i++) {
+      if (frames[i].contentWindow === source) return frames[i];
+    }
+    return null;
+  }
+
+  function panelFrames(panelId) {
+    var frames = document.querySelectorAll(FRAME_SELECTOR);
+    var matches = [];
+    for (var i = 0; i < frames.length; i++) {
+      if (frames[i].getAttribute('data-panel') === panelId) matches.push(frames[i]);
+    }
+    return matches;
+  }
+
+  function send(frame, message) {
+    if (frame && frame.contentWindow) frame.contentWindow.postMessage(message, FRAME_ORIGIN);
+  }
+
+  function request(method, path, body) {
+    var options = { method: method };
+    if (body !== undefined) {
+      options.headers = { 'Content-Type': 'application/json' };
+      options.body = JSON.stringify(body);
+    }
+    return window.fetch(path, options);
+  }
+
+  // Resolves to true when the write reached the backend, or when there is no
+  // backend to write to.
+  function save(path, body) {
+    if (!CAN_PERSIST) return Promise.resolve(true);
+    return request('POST', path, body).then(
+      function (response) { return !!response.ok; },
+      function () { return false; }
+    );
+  }
+
+  function loadLock(id) {
+    if (!CAN_PERSIST) return Promise.resolve(false);
+    return request('GET', '/camera-lock/' + id)
+      .then(function (response) { return response.ok ? response.json() : {}; })
+      .then(
+        function (state) { return !!(state && state.locked); },
+        function () { return false; }
+      );
+  }
+
+  function notifyDashboard(kind, id) {
+    if (!CAN_PERSIST || !PAGE_ORIGIN || window.parent === window) return;
+    window.parent.postMessage({ type: '4dpaper-state-saved', kind: kind, fig_id: id }, PAGE_ORIGIN);
+  }
+
+  function vec3(value) {
+    if (!value || value.length !== 3) return null;
+    var out = [Number(value[0]), Number(value[1]), Number(value[2])];
+    return out.every(isFinite) ? out : null;
+  }
+
+  function cleanCamera(camera) {
+    if (!camera || typeof camera !== 'object') return null;
+    var position = vec3(camera.position);
+    var focalPoint = vec3(camera.focal_point);
+    var viewUp = vec3(camera.view_up);
+    if (!position || !focalPoint || !viewUp) return null;
+    var clean = { position: position, focal_point: focalPoint, view_up: viewUp };
+    if (typeof camera.parallel_scale === 'number' && isFinite(camera.parallel_scale)) {
+      clean.parallel_scale = camera.parallel_scale;
+    }
+    if (camera.parallel_projection != null) {
+      clean.parallel_projection = camera.parallel_projection ? 1 : 0;
+    }
+    return clean;
+  }
+
+  function cleanFieldUpdate(update) {
+    if (!update || typeof update !== 'object') return null;
+    var clean = {};
+    if (typeof update.field === 'string' && update.field.length <= MAX_FIELD_NAME) {
+      clean.field = update.field;
+    }
+    if (typeof update.time === 'number' && isFinite(update.time)) {
+      clean.time = String(update.time);
+    } else if (typeof update.time === 'string' && /^[A-Za-z0-9_.-]{1,32}$/.test(update.time)) {
+      clean.time = update.time;
+    }
+    return ('field' in clean || 'time' in clean) ? clean : null;
+  }
+
+  /* ── Camera-setup overlay (opened by "Camera View" buttons) ─────────── */
+
+  var overlay = null;
+
+  function el(tag, css, text) {
+    var node = document.createElement(tag);
+    if (css) node.style.cssText = css;
+    if (text) node.textContent = text;
+    return node;
+  }
+
+  function buildOverlay() {
+    var root = el('div',
+      'display:none;position:fixed;top:0;left:0;width:100%;height:100%;' +
+      'z-index:2147483647;background:rgba(0,0,0,0.85);' +
+      'align-items:center;justify-content:center;padding:24px;box-sizing:border-box;');
+    var box = el('div',
+      'width:100%;max-width:1200px;height:100%;display:flex;flex-direction:column;' +
+      'background:#1a1a2e;border-radius:8px;padding:12px;' +
+      'box-sizing:border-box;box-shadow:0 8px 32px rgba(0,0,0,0.6);');
+    var header = el('div',
+      'display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-shrink:0;');
+    var close = el('button',
+      'background:none;border:none;color:#999;font-size:20px;cursor:pointer;padding:0 4px;flex-shrink:0;',
+      '✕');
+    close.type = 'button';
+    close.addEventListener('click', function () { root.style.display = 'none'; });
+    header.appendChild(el('span', 'color:#aaa;font-size:12px;font-family:monospace;',
+      'Camera setup — rotate the figure to your desired viewpoint'));
+    header.appendChild(close);
+    var status = el('div',
+      'margin-bottom:6px;flex-shrink:0;padding:6px 10px;background:#0d1117;border-radius:4px;' +
+      'color:#888;font-size:11px;font-family:monospace;');
+    var frame = el('iframe', 'flex:1;min-height:0;width:100%;border:none;border-radius:4px;display:block;');
+    frame.setAttribute('data-fourd-fig', '');
+    var label = el('p',
+      'color:#555;font-size:10px;margin:4px 0 0;text-align:right;font-family:monospace;flex-shrink:0;');
+    box.appendChild(header);
+    box.appendChild(status);
+    box.appendChild(frame);
+    box.appendChild(label);
+    root.appendChild(box);
+    document.body.appendChild(root);
+    return { root: root, frame: frame, status: status, label: label };
+  }
+
+  function setOverlayStatus(text, color) {
+    overlay.status.textContent = text;
+    overlay.status.style.color = color;
+  }
+
+  function isOwnUrl(src) {
+    try {
+      return !!PAGE_ORIGIN && new URL(src, window.location.href).origin === PAGE_ORIGIN;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  // `src` is the interactive preview of the figure, as written by shortcodes.lua.
+  function openCameraOverlay(id, src) {
+    if (!isFigId(id) || !isOwnUrl(src)) return;
+    if (!overlay) overlay = buildOverlay();
+    overlay.label.textContent = 'fig id: ' + id;
+    overlay.frame.setAttribute('data-fourd-fig', id);
+    overlay.frame.src = src;
+    setOverlayStatus('Rotate then release — the camera saves automatically', '#888');
+    overlay.root.style.display = 'flex';
+  }
+
+  document.addEventListener('click', function (event) {
+    var target = event.target;
+    var button = target && target.closest ? target.closest('[data-fourd-camera-preview]') : null;
+    if (!button) return;
+    openCameraOverlay(
+      button.getAttribute('data-fourd-camera-preview'),
+      button.getAttribute('data-fourd-preview-src'));
+  });
+
+  /* ── Messages from figure frames ────────────────────────────────────── */
+
+  function onCamera(frame, data) {
+    var panelId = frame.getAttribute('data-panel');
+    var id = panelId || data.fig_id;
+    var camera = cleanCamera(data.camera);
+    if (!isFigId(id) || !camera) return;
+
+    var peers = panelId ? panelFrames(panelId) : [frame];
+    peers.forEach(function (peer) {
+      if (peer !== frame) send(peer, { type: '4dpaper-camera-apply', camera: camera });
+    });
+
+    save('/camera/' + id, camera).then(function (ok) {
+      var ack = { type: '4dpaper-camera-ack', fig_id: panelId ? '*' : id, status: ok ? 'ok' : 'error' };
+      peers.forEach(function (peer) { send(peer, ack); });
+      if (overlay && frame === overlay.frame) {
+        if (ok) setOverlayStatus('✓ Camera saved — compile again to apply it', '#4caf50');
+        else setOverlayStatus('✗ Camera could not be saved', '#f44336');
+      }
+      if (ok) notifyDashboard('camera', id);
     });
   }
 
-  /**
-   * Return true if a postMessage event should be trusted.
-   * We accept:
-   *   - same origin (standard case)
-   *   - "null" origin (srcdoc iframes, which are the vtk.js figure iframes)
-   *
-   * All other origins are silently ignored.
-   */
-  function _isTrustedOrigin(e) {
-    return e.origin === _SELF_ORIGIN || e.origin === "null";
+  function onFieldUpdate(frame, data) {
+    var id = data.fig_id;
+    var update = cleanFieldUpdate(data.data);
+    if (!isFigId(id) || !update) return;
+    save('/field/' + id, update).then(function (ok) {
+      send(frame, { type: '4dpaper-field-ack', fig_id: id, status: ok ? 'ok' : 'error' });
+      if (ok) notifyDashboard('field', id);
+    });
   }
 
-  /* ── Camera overlay: lives in this document (paper preview) ──────── */
-  if (!document.getElementById('fourd-cam-overlay')) {
-    function _mk(t,c,h){var e=document.createElement(t);if(c)e.style.cssText=c;if(h)e.innerHTML=h;return e;}
-    var _ov=_mk('div',
-      'display:none;position:fixed;top:0;left:0;width:100%;height:100%;'+
-      'z-index:2147483647;background:rgba(0,0,0,0.85);'+
-      'align-items:center;justify-content:center;padding:24px;box-sizing:border-box;');
-    _ov.id='fourd-cam-overlay';
-    var _in=_mk('div',
-      'width:100%;max-width:1200px;height:100%;display:flex;flex-direction:column;'+
-      'background:#1a1a2e;border-radius:8px;padding:12px;'+
-      'box-sizing:border-box;box-shadow:0 8px 32px rgba(0,0,0,0.6);');
-    var _hd=_mk('div','display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-shrink:0;');
-    var _tx=_mk('span','color:#aaa;font-size:12px;font-family:monospace;',
-      '\uD83D\uDCF7 Camera Setup \u2014 rotate the figure to your desired viewpoint');
-    var _cb=_mk('button','background:none;border:none;color:#999;font-size:20px;cursor:pointer;padding:0 4px;flex-shrink:0;','\u2715');
-    _cb.onclick=function(){_ov.style.display='none';};
-    _hd.appendChild(_tx); _hd.appendChild(_cb);
-    var _sb=_mk('div',
-      'display:flex;justify-content:space-between;align-items:center;'+
-      'margin-bottom:6px;flex-shrink:0;padding:6px 10px;background:#0d1117;border-radius:4px;');
-    _sb.id='fourd-cam-stbar';
-    var _st=_mk('span','color:#888;font-size:11px;font-family:monospace;',
-      'Rotate then release \u2014 camera position saves automatically');
-    _st.id='fourd-cam-sttxt';
-    var _sr=_mk('span','color:#555;font-size:11px;font-family:monospace;',
-      'After saving \u2192 click \u201cRebuild HTML\u201d to apply');
-    _sb.appendChild(_st); _sb.appendChild(_sr);
-    var _fr=_mk('iframe','flex:1;min-height:0;width:100%;border:none;border-radius:4px;display:block;');
-    _fr.id='fourd-cam-iframe'; _fr.frameBorder='0';
-    var _ft=_mk('p','color:#555;font-size:10px;margin:4px 0 0;text-align:right;font-family:monospace;flex-shrink:0;');
-    _ft.id='fourd-cam-figid';
-    _in.appendChild(_hd); _in.appendChild(_sb); _in.appendChild(_fr); _in.appendChild(_ft);
-    _ov.appendChild(_in);
-    document.body.appendChild(_ov);
+  function onLockQuery(frame, data) {
+    var id = data.fig_id;
+    if (!isFigId(id)) return;
+    loadLock(id).then(function (locked) {
+      send(frame, { type: '4dpaper-lock-state', fig_id: id, locked: locked, persist: CAN_PERSIST });
+    });
   }
 
-  /* ── Message handler: camera open, camera sync, field update, locking ── */
-  window.addEventListener("message",function(e){
-    if(!e.data) return;
+  function onLockToggle(frame, data) {
+    var id = data.fig_id;
+    if (!isFigId(id)) return;
+    save('/camera-lock/' + id, { locked: !!data.locked }).then(function (ok) {
+      send(frame, { type: '4dpaper-lock-ack', fig_id: id, status: ok ? 'ok' : 'error' });
+    });
+  }
 
-    /* Ignore messages from untrusted origins to prevent cross-site drive-by. */
-    if(!_isTrustedOrigin(e)) return;
+  var HANDLERS = {
+    '4dpaper-camera': onCamera,
+    '4dpaper-field-update': onFieldUpdate,
+    '4dpaper-lock-query': onLockQuery,
+    '4dpaper-lock-toggle': onLockToggle,
+    '4dpaper-time': onTime
+  };
 
-    if(e.data.type==="4dpaper-open-camera"){
-      var _o=document.getElementById('fourd-cam-overlay');
-      var _f=document.getElementById('fourd-cam-iframe');
-      var _lb=document.getElementById('fourd-cam-figid');
-      var _ss=document.getElementById('fourd-cam-sttxt');
-      if(_lb)_lb.textContent='fig id: '+e.data.fig_id;
-      if(_f)_f.src=e.data.preview_src+'?t='+Date.now();
-      if(_ss){_ss.textContent='Rotate then release \u2014 camera position saves automatically';_ss.style.color='#888';}
-      if(_o)_o.style.display='flex';
+  window.addEventListener('message', function (event) {
+    var data = event.data;
+    if (!data || typeof data !== 'object' || typeof data.type !== 'string') return;
+    if (!Object.prototype.hasOwnProperty.call(HANDLERS, data.type)) return;
+    // Only this page's own figure frames may drive the relay: anything else
+    // (a page framing the paper, another tab, an extension) is ignored.
+    var frame = frameOf(event.source);
+    if (!frame) return;
+    HANDLERS[data.type](frame, data);
+  });
 
-    } else if(e.data.type==="4dpaper-camera"){
-      /* Check if message comes from a sync-panel subfigure (has data-panel attr) */
-      var panelId=null;
-      var allPanelFrames=document.querySelectorAll("iframe[data-panel]");
-      for(var _pi=0;_pi<allPanelFrames.length;_pi++){
-        if(allPanelFrames[_pi].contentWindow===e.source){
-          panelId=allPanelFrames[_pi].getAttribute("data-panel");break;
-        }
+  /* ── Panel toolbars: shared lock, and play for multi-timestep panels ── */
+
+  var PLAY_INTERVAL_MS = 180;
+  var HIDE_LOCK_RETRY_MS = 500;
+  var HIDE_LOCK_RETRIES = 16;
+  var toolbars = {};
+
+  function onTime(frame, data) {
+    var toolbar = toolbars[frame.getAttribute('data-panel')];
+    if (toolbar) toolbar.seekLocal(data.source_idx != null ? data.source_idx : data.idx);
+  }
+
+  function initToolbar(root) {
+    var panelId = root.getAttribute('data-fourd-panel');
+    if (!isFigId(panelId) || toolbars[panelId]) return;
+
+    var frameCount = parseInt(root.getAttribute('data-frame-count') || '0', 10) || 0;
+    var playButton = root.querySelector('.plb-play');
+    var lockButton = root.querySelector('.plb-lock');
+    var index = 0;
+    var timer = 0;
+    var locked = false;
+
+    function broadcast(message) {
+      panelFrames(panelId).forEach(function (frame) { send(frame, message); });
+    }
+
+    function clampIndex(value) {
+      var n = parseInt(value, 10) || 0;
+      return Math.max(0, Math.min(n, frameCount - 1));
+    }
+
+    function seek(value) {
+      index = clampIndex(value);
+      broadcast({ type: '4dpaper-time-apply', fig_id: panelId, idx: index, source_idx: index, playing: false });
+    }
+
+    function setPlaying(playing) {
+      if (timer) {
+        window.clearInterval(timer);
+        timer = 0;
       }
-      var camId=panelId||e.data.fig_id;
-      var _f2=document.getElementById('fourd-cam-iframe');
-      var _ss2=document.getElementById('fourd-cam-sttxt');
-      if(panelId){
-        var liveFrames=document.querySelectorAll('iframe[data-panel="'+panelId+'"]');
-        for(var _pl=0;_pl<liveFrames.length;_pl++){
-          if(liveFrames[_pl].contentWindow !== e.source) {
-            liveFrames[_pl].contentWindow.postMessage({type:'4dpaper-camera-apply',camera:e.data.camera},"*");
-          }
-        }
-      }
-      _persist('/camera/'+camId,{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(e.data.camera)
-      }).then(function(r){
-        if(_ss2){
-          if(r.ok){_ss2.textContent='\u2713 Camera saved \u2014 click \u201cRebuild HTML\u201d to apply';_ss2.style.color='#4caf50';}
-          else{_ss2.textContent='\u2717 Save failed (server error)';_ss2.style.color='#f44336';}
-        }
-        if(panelId){
-          /* Sync panel: broadcast camera-apply + ack to all subfigures in this panel */
-          var ack={type:'4dpaper-camera-ack',fig_id:'*',status:r.ok?'ok':'error'};
-          var pFrames=document.querySelectorAll('iframe[data-panel="'+panelId+'"]');
-          for(var _pj=0;_pj<pFrames.length;_pj++){
-            pFrames[_pj].contentWindow.postMessage(ack,"*");
-          }
-        } else {
-          var ack2={type:'4dpaper-camera-ack',fig_id:camId,status:r.ok?'ok':'error'};
-          if(_f2&&_f2.contentWindow)_f2.contentWindow.postMessage(ack2,"*"); // srcdoc iframe → origin is "null"
-          if(e.source&&e.source!==(_f2&&_f2.contentWindow))e.source.postMessage(ack2,"*"); // srcdoc iframe
-        }
-      }).catch(function(){
-        if(_ss2){_ss2.textContent='\u2717 Save failed (network error)';_ss2.style.color='#f44336';}
-        if(panelId){
-          var ack3={type:'4dpaper-camera-ack',fig_id:'*',status:'error'};
-          var pFrames2=document.querySelectorAll('iframe[data-panel="'+panelId+'"]');
-          for(var _pk=0;_pk<pFrames2.length;_pk++){pFrames2[_pk].contentWindow.postMessage(ack3,_SELF_ORIGIN);}
-        } else {
-          var ack4={type:'4dpaper-camera-ack',fig_id:camId,status:'error'};
-          if(_f2&&_f2.contentWindow)_f2.contentWindow.postMessage(ack4,"*"); // srcdoc iframe
-          if(e.source&&e.source!==(_f2&&_f2.contentWindow))e.source.postMessage(ack4,"*"); // srcdoc iframe
-        }
-      });
+      if (playButton) playButton.textContent = playing ? '⏸' : '▶';
+      if (!playing) return;
+      seek(index);
+      timer = window.setInterval(function () { seek((index + 1) % frameCount); }, PLAY_INTERVAL_MS);
+    }
 
-    } else if(e.data.type==="4dpaper-time"){
-      var timePanelId=null;
-      var timePanelFrames=document.querySelectorAll("iframe[data-panel]");
-      for(var _ti=0;_ti<timePanelFrames.length;_ti++){
-        if(timePanelFrames[_ti].contentWindow===e.source){
-          timePanelId=timePanelFrames[_ti].getAttribute("data-panel");break;
-        }
-      }
-      var timeSyncEnabled=false;
-      if(timePanelId){
-        var timeSourceFrame=null;
-        for(var _tf=0;_tf<timePanelFrames.length;_tf++){
-          if(timePanelFrames[_tf].contentWindow===e.source){
-            timeSourceFrame=timePanelFrames[_tf];
-            timeSyncEnabled=timeSourceFrame.getAttribute("data-panel-time-sync")==="true";
-            break;
-          }
-        }
-      }
-      if(timePanelId && timeSyncEnabled){
-        var syncFrames=document.querySelectorAll('iframe[data-panel="'+timePanelId+'"]');
-        var sourceIdx=(e.data.source_idx!=null?e.data.source_idx:e.data.idx);
-        for(var _tj=0;_tj<syncFrames.length;_tj++){
-          if(syncFrames[_tj].contentWindow!==e.source){
-            syncFrames[_tj].contentWindow.postMessage(
-              {type:"4dpaper-time-apply",fig_id:timePanelId,idx:e.data.idx,source_idx:sourceIdx,playing:!!e.data.playing},
-              "*"
-            );
-          }
-        }
-      }
+    function setLocked(value) {
+      locked = !!value;
+      if (lockButton) lockButton.textContent = locked ? '🔒' : '🔓';
+      broadcast({ type: '4dpaper-lock-all', locked: locked });
+    }
 
-    } else if(e.data.type==="4dpaper-field-update"){
-      var figId2=e.data.fig_id;
-      _persist('/field/'+figId2,{
-        method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify(e.data.data)
-      }).then(function(r){
-        if(r.ok&&e.source)e.source.postMessage({type:'4dpaper-field-ack',fig_id:figId2,status:'ok'},"*"); // srcdoc iframe
-      }).catch(function(){
-        if(e.source)e.source.postMessage({type:'4dpaper-field-ack',fig_id:figId2,status:'error'},"*"); // srcdoc iframe
-      });
-
-    } else if(e.data.type==="4dpaper-lock-query"){
-      var lockFigId=e.data.fig_id;
-      _persist("/camera-lock/"+lockFigId)
-        .then(function(r){return r.ok ? r.json() : {locked:false};})
-        .then(function(d){
-          if(e.source)e.source.postMessage(
-            {type:"4dpaper-lock-state",fig_id:lockFigId,locked:!!d.locked},"*"); // srcdoc iframe
-        }).catch(function(){
-          if(e.source)e.source.postMessage(
-            {type:"4dpaper-lock-state",fig_id:lockFigId,locked:false},"*"); // srcdoc iframe
+    if (playButton && frameCount > 1) {
+      playButton.addEventListener('click', function () { setPlaying(!timer); });
+    }
+    if (lockButton) {
+      lockButton.addEventListener('click', function () {
+        var next = !locked;
+        setLocked(next);
+        save('/camera-lock/' + panelId, { locked: next }).then(function (ok) {
+          if (!ok) setLocked(!next);
         });
-
-    } else if(e.data.type==="4dpaper-lock-toggle"){
-      var lockFigId2=e.data.fig_id;
-      _persist("/camera-lock/"+lockFigId2,{
-        method:"POST",headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({locked:!!e.data.locked})
-      }).then(function(r){
-        if(e.source)e.source.postMessage(
-          {type:"4dpaper-lock-ack",fig_id:lockFigId2,status:"ok"},"*"); // srcdoc iframe
-      }).catch(function(){
-        if(e.source)e.source.postMessage(
-          {type:"4dpaper-lock-ack",fig_id:lockFigId2,status:"ok"},"*"); // srcdoc iframe
       });
     }
-  });
+
+    // The panel owns the lock, so each frame's own lock button is hidden.
+    // Frames load at their own pace and miss messages sent before their
+    // listener exists, so this and the lock state are repeated for a few seconds.
+    var retries = 0;
+    var hideTimer = window.setInterval(function () {
+      broadcast({ type: '4dpaper-hide-lock-btn' });
+      if (locked) broadcast({ type: '4dpaper-lock-all', locked: true });
+      if (++retries >= HIDE_LOCK_RETRIES) window.clearInterval(hideTimer);
+    }, HIDE_LOCK_RETRY_MS);
+
+    loadLock(panelId).then(setLocked);
+
+    toolbars[panelId] = {
+      seekLocal: function (value) { if (frameCount > 1) index = clampIndex(value); }
+    };
+  }
+
+  function initToolbars() {
+    var roots = document.querySelectorAll('[data-fourd-panel]');
+    for (var i = 0; i < roots.length; i++) initToolbar(roots[i]);
+  }
+
+  // The script is emitted with the first figure, before later panels exist.
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initToolbars);
+  } else {
+    initToolbars();
+  }
 })();

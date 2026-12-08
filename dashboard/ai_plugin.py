@@ -1,359 +1,215 @@
+"""AI chat: proxy a conversation to a provider whose key lives on the server.
+
+Provider keys never leave the server and are never accepted from a request.
+Provider calls are asynchronous, so a slow model does not stall other requests.
+"""
 from __future__ import annotations
 
 import json
-import logging
-import os
-import urllib.request
-import urllib.error
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import tornado.web
+import yaml
+from tornado.httpclient import AsyncHTTPClient, HTTPClientError, HTTPRequest
 
-try:
-    import yaml
-    _YAML_AVAILABLE = True
-except ImportError:
-    _YAML_AVAILABLE = False
+from dashboard.http import ApiError, ApiHandler
+from dashboard.settings import Settings
 
-from dashboard.auth import SecureMixin
+_MAX_CONVERSATION_CHARS = 400_000
+_ANTHROPIC_MAX_TOKENS = 4096
 
-logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Configuration — read once at import time from environment variables
-# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Provider:
+    id: str
+    name: str
+    default_model: str
 
-_OLLAMA_URL: str = os.environ.get(
-    "OLLAMA_URL", "http://host.docker.internal:11434/api/chat"
-)
-_OPENAI_API_KEY: str | None = os.environ.get("OPENAI_API_KEY") or None
-_ANTHROPIC_API_KEY: str | None = os.environ.get("ANTHROPIC_API_KEY") or None
-_GEMINI_API_KEY: str | None = os.environ.get("GEMINI_API_KEY") or None
-_EXPOSE_AGENTS: bool = os.environ.get("FOURD_EXPOSE_AGENTS", "0").strip() == "1"
+    def available(self, cfg: Settings) -> bool:
+        return self.id == "ollama" or self._key(cfg) is not None
 
-# Path to agents.yaml — sit next to serve.py at the project root
-_APP_ROOT = Path(__file__).parent.parent
-_AGENTS_YAML = _APP_ROOT / "agents.yaml"
+    def _key(self, cfg: Settings) -> str | None:
+        return getattr(cfg, f"{self.id}_api_key", None)
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
-_PROVIDER_DEFAULTS: dict[str, list[str]] = {
-    "ollama": ["llama3", "mistral", "phi3", "gemma3"],
-    "openai": ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-3.5-turbo"],
-    "anthropic": ["claude-opus-4-5", "claude-sonnet-4-5", "claude-haiku-3-5"],
-    "gemini": ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-3.5-flash", "gemini-pro-latest"],
+PROVIDERS: dict[str, Provider] = {
+    provider.id: provider
+    for provider in (
+        Provider("ollama", "Ollama (Local)", "llama3"),
+        Provider("openai", "OpenAI", "gpt-4o"),
+        Provider("anthropic", "Anthropic", "claude-sonnet-5-5"),
+        Provider("gemini", "Google Gemini", "gemini-2.5-pro"),
+    )
 }
 
-# Hardcoded fallback persona list used when agents.yaml is absent.
-_FALLBACK_AGENTS = [
-    {
-        "id": "default",
-        "name": "General Assistant",
-        "description": "A helpful AI assistant for 4Dpapers",
-        "system_prompt": "You are a helpful AI assistant for 4Dpapers, an advanced scientific paper editor.",
-    },
-    {
-        "id": "data_architect",
-        "name": "Data Architect",
-        "description": "Architecture, data modelling, and data engineering best practices",
-        "system_prompt": "You are a Data Architect AI agent. Provide robust architecture advice, data modeling, and best practices for data engineering.",
-    },
-    {
-        "id": "visualization_engineer",
-        "name": "Visualization Engineer",
-        "description": "Expert advice on data visualisation, plotting, and UI design",
-        "system_prompt": "You are a Visualization Engineer AI agent. Provide expert advice on data visualization, plotting (Plotly, matplotlib), and UI design.",
-    },
-    {
-        "id": "technical_writer",
-        "name": "Technical Writer",
-        "description": "Clear, concise documentation, LaTeX, and copy-editing",
-        "system_prompt": "You are a Technical Writer AI agent. Provide clear, concise, and well-structured documentation advice and copy editing.",
-    },
-]
+
+def load_personas(path: Path) -> list[dict[str, str]]:
+    """Read the persona file. A missing or malformed file is a deployment
+    error and raises, rather than quietly serving different personas."""
+    data = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    agents = data.get("agents") if isinstance(data, dict) else None
+    if not isinstance(agents, list) or not agents:
+        raise ValueError(f"{path}: expected a non-empty 'agents' list")
+    personas = []
+    for agent in agents:
+        if not isinstance(agent, dict) or not agent.get("id") or not agent.get("system_prompt"):
+            raise ValueError(f"{path}: every agent needs an id and a system_prompt")
+        personas.append({
+            "id": str(agent["id"]),
+            "name": str(agent.get("name", "")),
+            "description": str(agent.get("description", "")),
+            "system_prompt": str(agent["system_prompt"]),
+        })
+    if not any(persona["id"] == "default" for persona in personas):
+        raise ValueError(f"{path}: an agent with id 'default' is required")
+    return personas
 
 
-def _load_agents() -> list[dict[str, str]]:
-    """Load persona definitions from agents.yaml, falling back to the hardcoded list."""
-    if not _YAML_AVAILABLE:
-        logger.warning("PyYAML not installed — using fallback agent list")
-        return _FALLBACK_AGENTS
-
-    if not _AGENTS_YAML.exists():
-        logger.warning("agents.yaml not found at %s — using fallback agent list", _AGENTS_YAML)
-        return _FALLBACK_AGENTS
-
-    try:
-        with open(_AGENTS_YAML, "r", encoding="utf-8") as fh:
-            data = yaml.safe_load(fh)
-        agents = data.get("agents", [])
-        if not isinstance(agents, list) or not agents:
-            raise ValueError("agents key is empty or not a list")
-        return agents
-    except Exception as exc:
-        logger.error("Failed to parse agents.yaml: %s — using fallback", exc)
-        return _FALLBACK_AGENTS
+def _system_prompt(personas: list[dict[str, str]], persona_id: str) -> str:
+    by_id = {persona["id"]: persona for persona in personas}
+    if persona_id not in by_id:
+        raise ApiError(400, f"Unknown persona: {persona_id}")
+    return by_id[persona_id]["system_prompt"]
 
 
-def _build_system_prompt(persona: str) -> str:
-    """Return the system prompt for the given persona id."""
-    for agent in _load_agents():
-        if agent.get("id") == persona:
-            return agent.get("system_prompt", "")
-    # Unknown persona — use the default agent's prompt
-    for agent in _load_agents():
-        if agent.get("id") == "default":
-            return agent.get("system_prompt", "")
-    return "You are a helpful AI assistant for 4Dpapers."
+def _conversation(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list) or not raw:
+        raise ApiError(400, "messages must be a non-empty list")
+    messages = []
+    for item in raw:
+        if (
+            not isinstance(item, dict)
+            or item.get("role") not in ("user", "assistant")
+            or not isinstance(item.get("content"), str)
+        ):
+            raise ApiError(400, "each message needs role 'user' or 'assistant' and string content")
+        messages.append({"role": item["role"], "content": item["content"]})
+    if sum(len(message["content"]) for message in messages) > _MAX_CONVERSATION_CHARS:
+        raise ApiError(413, "conversation is too long")
+    return messages
 
 
-# ---------------------------------------------------------------------------
-# GET /api/providers
-# ---------------------------------------------------------------------------
+def build_request(
+    cfg: Settings, provider: str, model: str, system_prompt: str, messages: list[dict[str, str]]
+) -> HTTPRequest:
+    """The provider HTTP request for one chat turn."""
+    headers = {"Content-Type": "application/json"}
+    with_system = [{"role": "system", "content": system_prompt}, *messages]
+    if provider == "ollama":
+        url = cfg.ollama_url
+        body: dict[str, Any] = {"model": model, "messages": with_system, "stream": False}
+    elif provider == "openai":
+        url = cfg.openai_url
+        headers["Authorization"] = f"Bearer {cfg.openai_api_key}"
+        body = {"model": model, "messages": with_system}
+    elif provider == "gemini":
+        url = cfg.gemini_url
+        headers["Authorization"] = f"Bearer {cfg.gemini_api_key}"
+        body = {"model": model, "messages": with_system}
+    else:
+        url = cfg.anthropic_url
+        headers["x-api-key"] = cfg.anthropic_api_key or ""
+        headers["anthropic-version"] = "2023-06-01"
+        body = {
+            "model": model,
+            "max_tokens": _ANTHROPIC_MAX_TOKENS,
+            "system": system_prompt,
+            "messages": messages,
+        }
+    return HTTPRequest(
+        url,
+        method="POST",
+        headers=headers,
+        body=json.dumps(body),
+        connect_timeout=min(10.0, cfg.chat_timeout_s),
+        request_timeout=cfg.chat_timeout_s,
+    )
 
-class ProvidersHandler(SecureMixin, tornado.web.RequestHandler):
-    """Return which AI providers are configured server-side."""
 
-    def set_default_headers(self) -> None:
-        self.apply_cors_headers(methods="GET, OPTIONS")
-        self.set_header("Content-Type", "application/json")
+def extract_reply(provider: str, payload: Any) -> str:
+    """The assistant's text from a provider response body."""
+    if not isinstance(payload, dict):
+        raise ValueError("response is not a JSON object")
+    if provider == "ollama":
+        return str((payload.get("message") or {}).get("content", ""))
+    if provider == "anthropic":
+        blocks = payload.get("content") or []
+        return "".join(
+            block.get("text", "") for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    choices = payload.get("choices") or [{}]
+    return str((choices[0].get("message") or {}).get("content", ""))
 
-    def options(self) -> None:
-        self.finish()
+
+class ProvidersHandler(ApiHandler):
+    """GET /api/providers: the providers this server can reach."""
 
     def get(self) -> None:
-        if not self.check_auth():
-            return
-
-        providers = [
-            {
-                "id": "ollama",
-                "name": "Ollama (Local)",
-                "available": True,  # Always offered; connection errors surface at chat time
-                "default_model": "llama3",
-                "models": _PROVIDER_DEFAULTS["ollama"],
-            },
-            {
-                "id": "openai",
-                "name": "OpenAI",
-                "available": _OPENAI_API_KEY is not None,
-                "default_model": "gpt-4o",
-                "models": _PROVIDER_DEFAULTS["openai"] if _OPENAI_API_KEY else [],
-            },
-            {
-                "id": "anthropic",
-                "name": "Anthropic",
-                "available": _ANTHROPIC_API_KEY is not None,
-                "default_model": "claude-sonnet-4-5",
-                "models": _PROVIDER_DEFAULTS["anthropic"] if _ANTHROPIC_API_KEY else [],
-            },
-            {
-                "id": "gemini",
-                "name": "Google Gemini",
-                "available": _GEMINI_API_KEY is not None,
-                "default_model": "gemini-2.5-pro",
-                "models": _PROVIDER_DEFAULTS["gemini"] if _GEMINI_API_KEY else [],
-            },
-        ]
-
+        providers = []
+        for provider in PROVIDERS.values():
+            available = provider.available(self.cfg)
+            providers.append({
+                "id": provider.id,
+                "name": provider.name,
+                "available": available,
+                "default_model": provider.default_model,
+                "models": [provider.default_model] if available else [],
+            })
         self.write({"providers": providers})
 
 
-# ---------------------------------------------------------------------------
-# GET /api/agents
-# ---------------------------------------------------------------------------
-
-class AgentsHandler(SecureMixin, tornado.web.RequestHandler):
-    """Return the list of agent personas.
-
-    Controlled by FOURD_EXPOSE_AGENTS=1. When the flag is not set, persona
-    metadata stays hidden and this endpoint returns 404.
-    """
-
-    def set_default_headers(self) -> None:
-        self.apply_cors_headers(methods="GET, OPTIONS")
-        self.set_header("Content-Type", "application/json")
-
-    def options(self) -> None:
-        self.finish()
+class AgentsHandler(ApiHandler):
+    """GET /api/agents: persona ids for the ``persona`` field of a chat request.
+    Off unless FOURD_EXPOSE_AGENTS=1; system prompts are never returned."""
 
     def get(self) -> None:
-        if not self.check_auth():
-            return
-        if not _EXPOSE_AGENTS:
-            self.set_status(404)
-            self.write({"error": "Agent metadata is disabled"})
-            return
-
-        agents = _load_agents()
-        # Strip system_prompt from the public response — keep id, name, description only
-        public = [
-            {"id": a.get("id", ""), "name": a.get("name", ""), "description": a.get("description", "")}
-            for a in agents
-        ]
-        self.write({"agents": public})
+        if not self.cfg.expose_agents:
+            raise ApiError(404, "Agent metadata is disabled")
+        self.write({
+            "agents": [
+                {key: persona[key] for key in ("id", "name", "description")}
+                for persona in self.services.personas
+            ]
+        })
 
 
-# ---------------------------------------------------------------------------
-# POST /api/ai/chat
-# ---------------------------------------------------------------------------
+class AIChatHandler(ApiHandler):
+    """POST /api/ai/chat ``{"messages": [{role, content}], "provider"?, "model"?, "persona"?}``."""
 
-class AIChatHandler(SecureMixin, tornado.web.RequestHandler):
-    """Proxy chat messages to the configured AI provider.
+    async def post(self) -> None:
+        self.rate_limit(self.services.chat_limiter)
+        body = self.json_body()
+        provider_id = body.get("provider", "ollama")
+        provider = PROVIDERS.get(provider_id) if isinstance(provider_id, str) else None
+        if provider is None:
+            raise ApiError(400, f"Unknown provider: {provider_id}")
+        if not provider.available(self.cfg):
+            raise ApiError(400, f"{provider.name} is not configured on this server.")
+        model = body.get("model") or provider.default_model
+        persona = body.get("persona", "default")
+        if not isinstance(model, str) or not isinstance(persona, str):
+            raise ApiError(400, "model and persona must be strings")
 
-    Request body (JSON):
-        messages  list[{role, content}]   Conversation history (no system msg)
-        persona   str                     Agent persona id  (default: "default")
-        provider  str                     "ollama" | "openai" | "anthropic"
-        model     str                     Model name for the chosen provider
-
-    API keys are read exclusively from server-side environment variables —
-    they are never accepted from the client request body.
-    """
-
-    def set_default_headers(self) -> None:
-        self.apply_cors_headers(methods="POST, OPTIONS")
-        self.set_header("Content-Type", "application/json")
-
-    def options(self) -> None:
-        self.finish()
-
-    def post(self) -> None:
-        if not self.check_auth():
-            return
-
+        request = build_request(
+            self.cfg,
+            provider.id,
+            model,
+            _system_prompt(self.services.personas, persona),
+            _conversation(body.get("messages")),
+        )
         try:
-            body = json.loads(self.request.body or b"{}")
-        except json.JSONDecodeError:
-            self.set_status(400)
-            self.write({"status": "error", "detail": "invalid JSON"})
-            return
+            response = await AsyncHTTPClient().fetch(request)
+            reply = extract_reply(provider.id, json.loads(response.body))
+        except HTTPClientError as exc:
+            if exc.code == 599:
+                raise ApiError(502, f"Could not reach {provider.name}: {exc.message}") from exc
+            raise ApiError(502, f"{provider.name} returned HTTP {exc.code}") from exc
+        except (OSError, ValueError) as exc:
+            raise ApiError(502, f"Could not get a reply from {provider.name}: {exc}") from exc
+        self.write({"status": "ok", "reply": reply})
 
-        messages: list[dict[str, str]] = body.get("messages", [])
-        persona: str = body.get("persona", "default")
-        provider: str = body.get("provider", "ollama")
-        model: str = body.get("model", "")
-
-        # Resolve defaults
-        if not model:
-            model = _PROVIDER_DEFAULTS.get(provider, [""])[0]
-
-        system_prompt = _build_system_prompt(persona)
-        full_messages = [{"role": "system", "content": system_prompt}] + messages
-
-        reply_content = ""
-
-        try:
-            if provider == "ollama":
-                reply_content = self._call_ollama(model, full_messages)
-
-            elif provider == "openai":
-                if not _OPENAI_API_KEY:
-                    self.set_status(400)
-                    self.write({
-                        "status": "error",
-                        "detail": "OpenAI is not configured on this server (OPENAI_API_KEY not set).",
-                    })
-                    return
-                reply_content = self._call_openai(model, full_messages)
-
-            elif provider == "anthropic":
-                if not _ANTHROPIC_API_KEY:
-                    self.set_status(400)
-                    self.write({
-                        "status": "error",
-                        "detail": "Anthropic is not configured on this server (ANTHROPIC_API_KEY not set).",
-                    })
-                    return
-                # Routing wired up in a future iteration
-                self.set_status(501)
-                self.write({"status": "error", "detail": "Anthropic routing coming soon."})
-                return
-
-            elif provider == "gemini":
-                if not _GEMINI_API_KEY:
-                    self.set_status(400)
-                    self.write({
-                        "status": "error",
-                        "detail": "Gemini is not configured on this server (GEMINI_API_KEY not set).",
-                    })
-                    return
-                reply_content = self._call_gemini(model, full_messages)
-
-            else:
-                self.set_status(400)
-                self.write({"status": "error", "detail": f"Unknown provider: {provider}"})
-                return
-
-        except urllib.error.URLError as exc:
-            logger.error("AI API error (%s): %s", provider, exc)
-            self.set_status(502)
-            if provider == "ollama":
-                self.write({
-                    "status": "error",
-                    "detail": "Could not connect to Ollama. Ensure Ollama is running and reachable.",
-                })
-            else:
-                self.write({"status": "error", "detail": f"Failed to connect to AI provider: {exc}"})
-            return
-        except Exception as exc:
-            logger.error("Unexpected error in AI chat (%s): %s", provider, exc)
-            self.set_status(500)
-            self.write({"status": "error", "detail": f"Internal server error: {exc}"})
-            return
-
-        self.write({"status": "ok", "reply": reply_content})
-
-    # ------------------------------------------------------------------ #
-    # Private provider implementations
-    # ------------------------------------------------------------------ #
-
-    def _call_ollama(self, model: str, messages: list[dict]) -> str:
-        req_body = json.dumps({"model": model, "messages": messages, "stream": False}).encode()
-        req = urllib.request.Request(
-            _OLLAMA_URL,
-            data=req_body,
-            headers={"Content-Type": "application/json"},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode())
-        return data.get("message", {}).get("content", "")
-
-    def _call_openai(self, model: str, messages: list[dict]) -> str:
-        req_body = json.dumps({"model": model, "messages": messages}).encode()
-        req = urllib.request.Request(
-            "https://api.openai.com/v1/chat/completions",
-            data=req_body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {_OPENAI_API_KEY}",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode())
-        return data.get("choices", [{}])[0].get("message", {}).get("content", "")
-
-    def _call_gemini(self, model: str, messages: list[dict]) -> str:
-        req_body = json.dumps({"model": model, "messages": messages}).encode()
-        req = urllib.request.Request(
-            "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-            data=req_body,
-            headers={
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {_GEMINI_API_KEY}",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            data = json.loads(resp.read().decode())
-        return data.get("choices", [{}])[0].get("message", {}).get("content", "")
-
-
-# ---------------------------------------------------------------------------
-# Route table
-# ---------------------------------------------------------------------------
 
 ROUTES = [
     (r"/api/providers", ProvidersHandler),

@@ -1,9 +1,7 @@
 /**
  * Chatbox logic for 4Dpapers AI Agent integration.
  *
- * On load:
- *   1. GET /api/providers  → populate provider <select>, mark unavailable ones
- *   2. GET /api/agents     → populate persona <select>
+ * On load: GET /api/providers → populate provider <select>, mark unavailable ones.
  *
  * Deployment API-key auth, when enabled, is handled centrally by auth.js.
  */
@@ -23,10 +21,14 @@ document.addEventListener('DOMContentLoaded', () => {
     let isWaitingForResponse = false;
 
     // Persisted config for provider/model selection.
-    let aiConfig = JSON.parse(localStorage.getItem('4dpaper_ai_config')) || {
-        provider: 'ollama',
-        model:    'llama3',
-    };
+    const aiConfig = { provider: 'ollama', model: 'llama3' };
+    try {
+        const stored = JSON.parse(localStorage.getItem('4dpaper_ai_config'));
+        if (stored && typeof stored.provider === 'string') aiConfig.provider = stored.provider;
+        if (stored && typeof stored.model === 'string') aiConfig.model = stored.model;
+    } catch (err) {
+        // Unreadable stored settings: keep the defaults.
+    }
 
     function saveConfig() {
         localStorage.setItem('4dpaper_ai_config', JSON.stringify(aiConfig));
@@ -185,8 +187,8 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             if (!response.ok) {
-                const errorData = await response.json();
-                throw new Error(errorData.detail || 'Failed to fetch AI response');
+                const errorData = await response.json().catch(() => ({}));
+                throw new Error(errorData.error || `The server answered ${response.status}`);
             }
 
             const data = await response.json();

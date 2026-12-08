@@ -10,12 +10,11 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
-_CONFTEST_PATH = _REPO_ROOT / "tests" / "conftest.py"
 
 # Names whose mere presence (as an attribute, a bare name after `from ... import
 # ...`, or the target of an import) marks a legitimate-but-single-use module
-# loading shim. conftest.py's `fourdpaper_hook` fixture is the one allowed use;
-# everywhere else these mean the shim regrew.
+# loading shim. Nothing in the suite needs one any more: every module is a
+# normal import of the installed package.
 _SHIM_LOADER_NAMES = {"spec_from_file_location", "SourceFileLoader"}
 
 
@@ -113,10 +112,6 @@ def test_no_import_shims_in_tests():
     the glob find nothing and pass vacuously the way the old relative
     Path("tests") did.
 
-    conftest.py is exempt for exactly one spec_from_file_location use: the
-    single unavoidable load of 4dpaper.py, which is a script and cannot be
-    imported by name. Any other finding in conftest.py - a second shim, a
-    sys.path edit, anything - still fails the test.
     """
     test_files = sorted((_REPO_ROOT / "tests").rglob("*.py"))
     assert len(test_files) >= 30, (
@@ -127,16 +122,6 @@ def test_no_import_shims_in_tests():
     offenders: list[str] = []
     for path in test_files:
         findings = _find_shims(path.read_text(encoding="utf-8"))
-
-        if path == _CONFTEST_PATH:
-            exempted = False
-            remaining = []
-            for finding in findings:
-                if not exempted and "spec_from_file_location" in finding:
-                    exempted = True
-                    continue
-                remaining.append(finding)
-            findings = remaining
 
         rel = path.relative_to(_REPO_ROOT)
         offenders.extend(f"{rel}:{finding}" for finding in findings)
@@ -213,7 +198,7 @@ _SHIM_EVASIONS = [
         False,
         "comment mention",
     ),
-    ("from fourdpaper.lib import render\n", False, "fourdpaper.lib is not lib"),
+    ("from fourdpapers.figures import render\n", False, "fourdpapers.figures is not lib"),
     ("import pathlib\n", False, "pathlib is not lib"),
     ("path = '/tmp/foo'\n", False, "local variable named path"),
 ]
@@ -250,70 +235,97 @@ def _assert_all_under_repo_root(stdout: str) -> None:
 
 
 def test_library_modules_import_in_a_fresh_interpreter(tmp_path):
-    """Thirteen importlib shims exist in the suite only because this failed.
-
-    Runs with cwd=tmp_path so nothing can be imported by accident from the
+    """Runs with cwd=tmp_path so nothing can be imported by accident from the
     repo working directory, and checks WHERE each module resolved from -
     only a real install of this package (not some other checkout) can
-    satisfy both.
-    """
+    satisfy both."""
     out = _import_ok(
-        "import fourdpaper.lib.render as r;"
-        "import fourdpaper.lib.parser as p;"
-        "import fourdpaper.export_templates as e;"
-        "print(r.__file__); print(p.__file__); print(e.__file__)",
-        cwd=tmp_path,
-    )
-    assert out.returncode == 0, out.stderr
-    _assert_all_under_repo_root(out.stdout)
-
-
-def test_sibling_packages_import(tmp_path):
-    """Runs with cwd=tmp_path so 'dashboard' and 'scripts' cannot import
-    from the working directory with no install at all, and checks WHERE
-    each module resolved from - a stale install elsewhere must not pass.
-    """
-    out = _import_ok(
+        "import fourdpapers.figures.render as r;"
+        "import fourdpapers.figures.parser as p;"
+        "import fourdpapers.publish.templates as e;"
+        "import fourdpapers.signing as s;"
         "import dashboard.compile_plugin as d;"
-        "import scripts.data_loader as s;"
-        "print(d.__file__); print(s.__file__)",
+        "print(r.__file__); print(p.__file__); print(e.__file__); print(s.__file__); print(d.__file__)",
         cwd=tmp_path,
     )
     assert out.returncode == 0, out.stderr
     _assert_all_under_repo_root(out.stdout)
 
 
-def test_hook_guards_against_a_foreign_fourdpaper_install(tmp_path):
-    """4dpaper.py must refuse to run if the imported 'fourdpaper' package
-    resolves outside its own source tree (e.g. a stale editable install
-    pointing at a different checkout) - otherwise figures would be silently
-    built from the wrong copy of the code.
+def test_the_retired_import_names_are_gone(tmp_path):
+    for name in ("fourdpaper", "scripts.data_loader"):
+        out = _import_ok(f"import {name}", cwd=tmp_path)
+        assert out.returncode != 0 and "ModuleNotFoundError" in out.stderr, name
 
-    Puts a decoy 'fourdpaper' package on PYTHONPATH ahead of the real
-    installed one, so the hook's import resolves there instead, and
-    verifies the hook detects the mismatch and exits 1 with an actionable
-    message naming both locations.
-    """
-    decoy_root = tmp_path / "decoy_pythonpath"
-    decoy_lib = decoy_root / "fourdpaper" / "lib"
-    decoy_lib.mkdir(parents=True)
-    (decoy_lib / "__init__.py").write_text("")
-    # Only needs to satisfy the names imported before the guard runs.
-    (decoy_lib / "config.py").write_text(
-        "_project_root = None\n"
-        "_app_root = None\n"
-        "class ShortcutResolver:\n"
-        "    pass\n"
-        "_shortcut_resolver = None\n"
-        "_shortcuts_yml_path = None\n"
+
+def test_the_library_does_not_import_the_server(tmp_path):
+    """Figures, readers, publishing and signing work with no dashboard."""
+    out = _import_ok(
+        "import sys;"
+        "import fourdpapers.figures.build, fourdpapers.publish, fourdpapers.signing, fourdpapers.readers;"
+        "print([name for name in sys.modules if name == 'dashboard' or name.startswith('dashboard.')])",
+        cwd=tmp_path,
     )
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "[]"
 
-    hook_path = _REPO_ROOT / "_extensions" / "4dpaper" / "4dpaper.py"
-    env = {**os.environ, "PYTHONPATH": str(decoy_root)}
+
+_HOOKS = ("4dpaper.py", "inject_figures.py", "cache_bust_assets.py", "sign_rendered_html.py")
+
+
+@pytest.mark.parametrize("hook", _HOOKS)
+def test_hook_scripts_run_from_the_paths_projects_name(hook, tmp_path):
+    """`_quarto.yml` files name these paths; each must still run a real main()."""
+    (tmp_path / "_output").mkdir()
+    env = {**os.environ, "QUARTO_PROJECT_DIR": str(tmp_path)}
+    for name in ("FOURD_SIGNING_PRIVATE_KEY_PATH", "FOURD_APP_MODE", "FOURD_PAPER_VIEW"):
+        env.pop(name, None)
     out = subprocess.run(
-        [sys.executable, str(hook_path)],
-        capture_output=True, text=True, cwd=str(_REPO_ROOT), env=env,
+        [sys.executable, str(_REPO_ROOT / "_extensions" / "4dpaper" / hook)],
+        capture_output=True, text=True, cwd=str(tmp_path), env=env,
+    )
+    assert out.returncode == 0, (out.stdout, out.stderr)
+    said = {
+        "4dpaper.py": "No .qmd files found",
+        "inject_figures.py": "",
+        "cache_bust_assets.py": "",
+        "sign_rendered_html.py": "signing disabled",
+    }[hook]
+    assert said in out.stderr
+
+
+def test_hook_refuses_to_run_from_a_copy_of_the_extension(tmp_path):
+    """The Lua filter beside the hook and the installed Python must be one
+    copy of the code, or figures are built by one version and embedded by
+    another. A stale copy of the extension in a project is the usual way
+    to get there."""
+    import shutil
+
+    copy = tmp_path / "_extensions" / "4dpaper"
+    shutil.copytree(_REPO_ROOT / "_extensions" / "4dpaper", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    env = {**os.environ, "QUARTO_PROJECT_DIR": str(tmp_path)}
+    out = subprocess.run(
+        [sys.executable, str(copy / "4dpaper.py")],
+        capture_output=True, text=True, cwd=str(tmp_path), env=env,
     )
     assert out.returncode == 1, (out.stdout, out.stderr)
-    assert "different copy of the code" in out.stderr
-    assert str(decoy_lib.resolve()) in out.stderr
+    assert str(copy.resolve()) in out.stderr
+    assert str((_REPO_ROOT / "_extensions" / "4dpaper").resolve()) in out.stderr
+    assert "fourdpapers init" in out.stderr
+
+
+def test_hook_runs_through_a_symlink_to_the_extension(tmp_path):
+    """How a workspace is wired: _extensions is a link to the installed extension."""
+    (tmp_path / "_extensions").symlink_to(_REPO_ROOT / "_extensions")
+    env = {**os.environ, "QUARTO_PROJECT_DIR": str(tmp_path)}
+    out = subprocess.run(
+        [sys.executable, str(tmp_path / "_extensions" / "4dpaper" / "4dpaper.py")],
+        capture_output=True, text=True, cwd=str(tmp_path), env=env,
+    )
+    assert out.returncode == 0, (out.stdout, out.stderr)
+
+
+def test_committed_example_case_loads(niederer_sim):
+    from tests.fixtures.niederer import EXPECTED_FIELDS, EXPECTED_STEPS
+    assert niederer_sim.n_steps == EXPECTED_STEPS
+    assert EXPECTED_FIELDS.issubset(set(niederer_sim.fields().point))
