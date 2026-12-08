@@ -1,29 +1,23 @@
-# Dashboard E2E tests (Playwright)
+# Browser tests
 
-These tests start `panel serve` and drive Chromium headless. They are **off by default**.
+`test_dashboard.py` starts the real server (`serve.py`) on a temporary
+workspace and drives the dashboard in a headless browser: open and edit files,
+insert, compile a paper with a real vtk.js figure, rotate it, export.
 
-## Setup
+They run with the rest of the suite and skip only when no browser can be
+launched. Google Chrome is used if it is installed; otherwise Playwright's own
+Chromium (`playwright install chromium`).
 
 ```bash
 pip install -r requirements-e2e.txt
-playwright install chromium
+pytest tests/e2e/test_dashboard.py
 ```
 
-## Run
+The compile test renders a figure from `examples/niederer`, so it needs Quarto
+and the Python rendering dependencies, and takes tens of seconds.
 
-From the **same git tree** that contains `serve.py` and `dashboard/`:
-
-```bash
-export PLAYWRIGHT_E2E=1
-export FOURDPAPERS_DASHBOARD_ROOT="$PWD"
-pytest ../../tests/e2e/test_dashboard_split.py -v
-```
-
-(Adjust the relative path to `tests/e2e` from your checkout if you run from a worktree.)
-
-If `dashboard/` is at the repository root and you run `pytest` from that root, you can omit `FOURDPAPERS_DASHBOARD_ROOT`.
-
-`panel` is launched with the interpreter at `<4Dpapers>/.venv/bin/python` (three levels above `tests/e2e/`). Point that venv at a Python that has `panel` installed.
+`test_quick_export.py` targets a running Quick Export container and is opt-in
+(`FOURD_QUICK_URL`).
 
 ## Deployment Smoke
 

@@ -1,0 +1,38 @@
+Scanning 2 .qmd file(s) in /workspace
+fig-slab: up to date — skipping.
+pan: up to date — skipping.
+
+[1mpandoc --output main.tex[22m
+  to: latex
+  standalone: true
+  pdf-engine: lualatex
+  variables:
+    graphics: true
+    tables: true
+  default-image-extension: pdf
+  
+[1mmetadata[22m
+  documentclass: scrartcl
+  classoption:
+    - DIV=11
+    - numbers=noendperiod
+  papersize: letter
+  header-includes:
+    - \KOMAoption{captions}{tableheading}
+  block-headings: true
+  title: Smoke paper
+  
+[1m[34m
+Rendering PDF[39m[22m
+[1m[34mrunning lualatex - 1[39m[22m
+  This is LuaHBTeX, Version 1.21.0 (TeX Live 2025/Homebrew) 
+   restricted system commands enabled.
+  
+[1m[34mrunning lualatex - 2[39m[22m
+  This is LuaHBTeX, Version 1.21.0 (TeX Live 2025/Homebrew) 
+   restricted system commands enabled.
+  
+
+Rendered HTML signing disabled or no HTML outputs found.
+
+Output created: _output/main.pdf

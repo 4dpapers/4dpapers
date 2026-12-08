@@ -1,0 +1,26 @@
+Scanning 2 .qmd file(s) in /workspace
+fig-slab: up to date — skipping.
+pan: up to date — skipping.
+
+[1mpandoc --output main-paperview.html[22m
+  to: html
+  output-file: main-paperview.html
+  standalone: true
+  embed-resources: false
+  wrap: none
+  default-image-extension: png
+  toc: false
+  number-sections: true
+  css:
+    - _extensions/4dpaper/paperview.css
+  variables: {}
+  
+[1mmetadata[22m
+  document-css: false
+  lang: en
+  theme: none
+  title: Smoke paper
+  
+Rendered HTML signing disabled or no HTML outputs found.
+
+Output created: _output/main-paperview.html

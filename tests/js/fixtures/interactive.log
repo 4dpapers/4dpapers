@@ -1,0 +1,43 @@
+Scanning 2 .qmd file(s) in /workspace
+fig-slab: generating …
+fig-slab: embedded 8 timesteps × 1 field(s).
+Generated: /workspace/state/figures/fig-slab.html
+Generated (PNG): /workspace/state/figures/fig-slab.png
+pan: generating …
+pan-a: embedded 8 timesteps × 1 field(s).
+Generated: /workspace/state/figures/pan-a.html
+Generated (PNG): /workspace/state/figures/pan-a.png
+pan-b: embedded 8 timesteps × 1 field(s).
+Generated: /workspace/state/figures/pan-b.html
+Generated (PNG): /workspace/state/figures/pan-b.png
+Generated panel: pan (2 sub-figures)
+Exception ignored while calling deallocator <function PolyData.__del__ at 0x1204359b0>:
+Traceback (most recent call last):
+  File "/app/venv/lib/python3.14/site-packages/pyvista/core/pointset.py", line 1921, in __del__
+  File "/app/venv/lib/python3.14/site-packages/pyvista/core/utilities/misc.py", line 358, in __setattr__
+  File "/app/venv/lib/python3.14/site-packages/pyvista/core/dataset.py", line 215, in __getattr__
+  File "/app/venv/lib/python3.14/site-packages/pyvista/core/_vtk_utilities.py", line 144, in __getattribute__
+AttributeError: 'NoneType' object has no attribute 'check_attribute'
+
+[1mpandoc [22m
+  to: html
+  output-file: main.html
+  standalone: true
+  embed-resources: false
+  self-contained: false
+  section-divs: true
+  html-math-method: mathjax
+  wrap: none
+  default-image-extension: png
+  variables: {}
+  
+[1mmetadata[22m
+  document-css: false
+  link-citations: true
+  date-format: long
+  lang: en
+  title: Smoke paper
+  
+Rendered HTML signing disabled or no HTML outputs found.
+
+Output created: _output/main.html

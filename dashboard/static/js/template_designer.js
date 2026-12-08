@@ -7,7 +7,7 @@
  *   - Custom CSS textarea (visible only for 'Custom' preset)
  *
  * All choices are persisted to localStorage and reflected in
- * `state.templateSettings`, which the "Export to HTML" button reads.
+ * `FOURD.state.templateSettings`, which the "Export to HTML" button reads.
  */
 
 (function () {
@@ -21,12 +21,10 @@
 
   function el(id) { return document.getElementById(id); }
 
-  // ── Sync state.templateSettings (defined in index.html) ──────────────────
+  const settings = window.FOURD.state.templateSettings;
 
   function syncState(key, value) {
-    if (typeof state !== 'undefined' && state.templateSettings) {
-      state.templateSettings[key] = value;
-    }
+    settings[key] = value;
   }
 
   // ── Preset buttons ────────────────────────────────────────────────────────
@@ -35,9 +33,7 @@
     const container = el('template-preset-btns');
     if (!container) return;
 
-    const active = (typeof state !== 'undefined' && state.templateSettings?.preset)
-      ? state.templateSettings.preset
-      : (localStorage.getItem(LS_PRESET) || 'academic');
+    const active = settings.preset || 'academic';
 
     container.innerHTML = '';
 
@@ -141,19 +137,15 @@
       return;
     }
 
-    // Defer slightly so index.html finishes setting up the DOM and `state`
-    setTimeout(() => {
-      buildPresetButtons();
-      wireIndexToggle();
-      wireCustomCSS();
+    buildPresetButtons();
+    wireIndexToggle();
+    wireCustomCSS();
 
-      // Restore the custom CSS wrapper visibility if 'custom' was the saved preset
-      const savedPreset = localStorage.getItem(LS_PRESET) || 'academic';
-      if (savedPreset === 'custom') {
-        const wrap = el('templateCustomCSSWrap');
-        if (wrap) wrap.style.display = 'block';
-      }
-    }, 150);
+    // Restore the custom CSS wrapper visibility if 'custom' was the saved preset
+    if (settings.preset === 'custom') {
+      const wrap = el('templateCustomCSSWrap');
+      if (wrap) wrap.style.display = 'block';
+    }
   }
 
   init();

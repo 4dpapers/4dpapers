@@ -1,0 +1,19 @@
+[91mERROR: YAMLException: unexpected end of the stream within a double quoted scalar (4:1)
+
+ 1 | 
+ 2 | title: "Broken paper
+ 3 | format: [html
+ 4 | 
+-----^
+
+Stack trace:
+    at generateError2 (file:///opt/quarto/bin/quarto.js:21144:10)
+    at throwError2 (file:///opt/quarto/bin/quarto.js:21147:9)
+    at readDoubleQuotedScalar2 (file:///opt/quarto/bin/quarto.js:21491:3)
+    at composeNode2 (file:///opt/quarto/bin/quarto.js:21989:121)
+    at readBlockMapping2 (file:///opt/quarto/bin/quarto.js:21793:11)
+    at composeNode2 (file:///opt/quarto/bin/quarto.js:21986:80)
+    at readDocument2 (file:///opt/quarto/bin/quarto.js:22118:3)
+    at loadDocuments2 (file:///opt/quarto/bin/quarto.js:22160:5)
+    at load$12 (file:///opt/quarto/bin/quarto.js:22178:19)
+    at parseWithNiceErrors (file:///opt/quarto/bin/quarto.js:22950:12)[39m

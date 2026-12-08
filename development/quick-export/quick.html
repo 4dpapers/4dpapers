@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>4Dpapers — Quick Export</title>
 
-  <!-- Phosphor Icons (same CDN as main IDE) -->
-  <script src="https://unpkg.com/@phosphor-icons/web@2.1.1/src/index.js"></script>
+  <!-- Phosphor Icons: the dashboard's vendored copy, so the page works offline -->
+  <link rel="stylesheet" href="/assets/vendor/phosphor/phosphor.css?v=ce6f35b88a">
 
   <style>
     /* ── Reset & base ─────────────────────────────────────────────── */
@@ -448,7 +448,7 @@
         .then(function (r) { return r.json(); })
         .then(function (init) {
           if (!init || init.status !== 'ok') {
-            throw new Error(init && init.detail ? init.detail : 'Init failed');
+            throw new Error(init && init.error ? init.error : 'Init failed');
           }
 
           quickState.figId  = init.fig_id;
