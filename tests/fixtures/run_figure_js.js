@@ -153,4 +153,7 @@ actions.forEach((action, index) => {
   }
 });
 
-process.stdout.write(JSON.stringify({ posted, applied, scripts: scripts.length, camera: camera.position }));
+const badges = Object.values(elements)
+  .filter((el) => el.id.startsWith('cs-cam-sync-'))
+  .map((el) => ({ id: el.id, display: el.style.display || '', text: el.textContent }));
+process.stdout.write(JSON.stringify({ posted, applied, scripts: scripts.length, camera: camera.position, badges }));

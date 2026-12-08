@@ -58,10 +58,17 @@ def test_page_loads_from_the_server_alone(browser, server):
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.on("requestfailed", lambda request: failed.append(request.url))
     page.on("response", lambda response: failed.append(response.url) if response.status >= 400 else None)
+    # The browser's own requests (the tab icon) are not reported as requests,
+    # only as console errors when they fail.
+    console = []
+    page.on("console", lambda message: console.append(message.text) if message.type == "error" else None)
 
     page.goto(server + "/", wait_until="networkidle")
     page.locator(".file-tree-item.file", has_text="main.qmd").wait_for()
+    page.wait_for_timeout(500)
     context.close()
+
+    assert console == []
 
     origin = urlsplit(server).netloc
     assert {urlsplit(url).netloc for url in requested if not url.startswith("data:")} == {origin}

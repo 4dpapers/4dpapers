@@ -126,6 +126,7 @@ def _controls(view: FigureView, fig_id: str, *, show_lock_btn: bool, show_orient
         time_data_b64=frames,
         time_ranges=ranges if frames else {},
         time_idx=view.frame,
+        design_aspect=WINDOW_SIZE[0] / WINDOW_SIZE[1],
     )
 
 
@@ -158,7 +159,10 @@ def generate_html_figure(
         pl.close()
 
     if camera_only:
-        injected = controls_strip_snippet(fig_id, show_lock_btn=show_lock_btn, show_orientation=show_orientation)
+        injected = controls_strip_snippet(
+            fig_id, show_lock_btn=show_lock_btn, show_orientation=show_orientation,
+            design_aspect=WINDOW_SIZE[0] / WINDOW_SIZE[1],
+        )
     else:
         injected = _controls(view, fig_id, show_lock_btn=show_lock_btn, show_orientation=show_orientation)
     _write_figure_html(html, injected, output_path)

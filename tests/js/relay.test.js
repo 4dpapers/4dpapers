@@ -337,7 +337,7 @@ test('lock query answers with the stored state', async () => {
   await page.settle();
 
   assert.deepEqual(page.requests, [{ url: '/camera-lock/fig-a', method: 'GET', body: undefined }]);
-  assert.deepEqual(frame.received[0].message, { type: '4dpaper-lock-state', fig_id: 'fig-a', locked: true });
+  assert.deepEqual(frame.received[0].message, { type: '4dpaper-lock-state', fig_id: 'fig-a', locked: true, persist: true });
 });
 
 test('lock query falls back to unlocked when the backend refuses', async () => {
@@ -347,7 +347,7 @@ test('lock query falls back to unlocked when the backend refuses', async () => {
   page.post(frame.contentWindow, { type: '4dpaper-lock-query', fig_id: 'fig-a' });
   await page.settle();
 
-  assert.deepEqual(frame.received[0].message, { type: '4dpaper-lock-state', fig_id: 'fig-a', locked: false });
+  assert.deepEqual(frame.received[0].message, { type: '4dpaper-lock-state', fig_id: 'fig-a', locked: false, persist: true });
 });
 
 test('lock toggle posts a boolean and its ack reflects the result', async () => {
@@ -481,4 +481,15 @@ test('a Camera View button cannot load a page from another origin or for a bad i
   page.click({ 'data-fourd-camera-preview': '../x', 'data-fourd-preview-src': '/state/figures/x-preview.html' });
 
   assert.deepEqual(page.created.filter((e) => e.tag === 'iframe'), []);
+});
+
+test('a page that cannot save tells its figures so, and they stop announcing saves', async () => {
+  const frame = makeFrame({ 'data-fourd-fig': 'fig-a' });
+  const page = loadRelay({ frames: [frame], pathname: '/Users/me/paper-standalone.html', origin: 'null' });
+
+  page.post(frame.contentWindow, { type: '4dpaper-lock-query', fig_id: 'fig-a' }, 'null');
+  await page.settle();
+
+  assert.deepEqual(page.requests, []);
+  assert.deepEqual(frame.received[0].message, { type: '4dpaper-lock-state', fig_id: 'fig-a', locked: false, persist: false });
 });

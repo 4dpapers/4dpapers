@@ -41,6 +41,7 @@ def controls_strip_snippet(
     time_data_b64: dict[str, list[str]] | None = None,
     time_ranges: dict[str, list[float]] | None = None,
     time_idx: int = 0,
+    design_aspect: float = 1.5,
 ) -> str:
     """The top bar, orientation widget and controls script of one vtk.js figure.
 
@@ -138,7 +139,8 @@ def controls_strip_snippet(
 
     header = (
         "  var FIG_ID=" + _js(fig_id) + ", _locked=false, _renderer=null, _isHovered=false, "
-        "_cont=null, _meshActor=null, _controlsBound=false, _timeIdx=" + str(int(time_idx))
+        "_cont=null, _meshActor=null, _controlsBound=false, DESIGN_ASPECT=" + _js(float(design_aspect))
+        + ", _timeIdx=" + str(int(time_idx))
         + ", _timePlaying=false, _timeRaf=0, _timeLastTs=0, _pendingCam=null, "
         '_displayScalarName="__4dpaper_display__";\n'
         "  var ACTIVE_FIELD=" + _js(active_field) + ", FIELD_DATA=" + _js(field_data_b64 or {})
@@ -150,8 +152,11 @@ def controls_strip_snippet(
     lock_js = ""
     if show_lock_btn:
         lock_js = (
+            # Only a page that saves cameras (the dashboard preview) says so: the
+            # relay reports that with the lock state. A downloaded paper saves nothing.
+            '\n  var _canSave=false;'
             '\n  function _setCamSyncStatus(state){var _cs=document.getElementById("cs-cam-sync-' + fig_id_safe + '");'
-            'if(!_cs)return;'
+            'if(!_cs||!_canSave)return;'
             'if(state==="saving"){_cs.style.display="inline-block";_cs.textContent="Saving camera";_cs.style.background="rgba(74,158,255,0.18)";_cs.style.color="#9ecbff";return;}'
             'if(state==="ok"){_cs.style.display="inline-block";_cs.textContent="Camera synced";_cs.style.background="rgba(76,175,80,0.18)";_cs.style.color="#9be7a1";setTimeout(function(){_cs.style.display="none";},1200);return;}'
             'if(state==="error"){_cs.style.display="inline-block";_cs.textContent="Camera save failed";_cs.style.background="rgba(244,67,54,0.18)";_cs.style.color="#ffb3ad";setTimeout(function(){_cs.style.display="none";},1800);return;}'
@@ -160,6 +165,7 @@ def controls_strip_snippet(
             '_sendCam=function(r){_setCamSyncStatus("saving");_origSendCam(r);};'
             '\n  window.addEventListener("message",function(e){'
             'if(!e.data)return;var d=e.data;'
+            'if(d.type==="4dpaper-lock-state"&&d.fig_id===FIG_ID)_canSave=d.persist===true;'
             'if(d.type==="4dpaper-camera-ack"&&(d.fig_id===FIG_ID||d.fig_id==="*")){'
             '_setCamSyncStatus(d.status==="ok"?"ok":"error");}});'
             '\n  (function(){var _lw=document.getElementById("cs-lock-widget-' + fig_id_safe + '");'

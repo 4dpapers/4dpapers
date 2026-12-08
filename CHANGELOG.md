@@ -73,6 +73,13 @@ open: `docs/refactor/wave1-handoff.md`, `docs/refactor/wave1-review.md`.
 - Closing an editor tab could save the wrong file; error text was inserted as
   HTML; several upload and export requests answered 500.
 - The image could not compile a paper that declares `jupyter: python3`.
+- Narrow live figures (time-series frames, panel cells) cropped the scene on
+  both sides; they now keep its whole width in view.
+- A colour bar printed rounding noise as its bound (`-1.96e-15`); bounds that
+  are noise at zero are shown as 0.
+- A downloaded paper said "Saving camera" / "Camera synced" when a figure was
+  rotated, although nothing is saved there.
+- The dashboard logged a 404 for `favicon.ico` on every load.
 
 ### Removed
 

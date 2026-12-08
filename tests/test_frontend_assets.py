@@ -46,10 +46,11 @@ def asset_version(path: Path) -> str:
 
 
 def referenced_urls(page: Path) -> list[str]:
-    """src/href values of the page's <script> and <link> tags."""
+    """src/href values of the page's <script> and <link> tags. Inline `data:`
+    URLs (the tab icon) are not files and are left out."""
     urls = []
     for tag in re.findall(r"<(?:script|link)\b[^>]*>", page.read_text(encoding="utf-8")):
-        urls += [match["url"] for match in ASSET_URL.finditer(tag)]
+        urls += [match["url"] for match in ASSET_URL.finditer(tag) if not match["url"].startswith("data:")]
     return urls
 
 

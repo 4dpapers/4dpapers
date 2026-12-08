@@ -210,6 +210,22 @@ class TestCameraAndLock:
         ]
         assert report["camera"] == [1, 1, 1]
 
+    def test_camera_badge_appears_only_where_the_page_saves_cameras(self, run_strip):
+        ack = {"message": {"type": "4dpaper-camera-ack", "fig_id": "fig", "status": "ok"}}
+        # A downloaded paper: the relay reports that nothing is saved.
+        unsaved = run_strip(controls_strip_snippet("fig"), [
+            {"message": {"type": "4dpaper-lock-state", "fig_id": "fig", "locked": False, "persist": False}}, ack,
+        ])
+        assert unsaved["badges"] == [{"id": "cs-cam-sync-fig", "display": "", "text": ""}]
+        # No answer from a relay at all: nothing is claimed either.
+        silent = run_strip(controls_strip_snippet("fig"), [ack])
+        assert silent["badges"] == [{"id": "cs-cam-sync-fig", "display": "", "text": ""}]
+        # The dashboard preview.
+        saved = run_strip(controls_strip_snippet("fig"), [
+            {"message": {"type": "4dpaper-lock-state", "fig_id": "fig", "locked": False, "persist": True}}, ack,
+        ])
+        assert saved["badges"] == [{"id": "cs-cam-sync-fig", "display": "inline-block", "text": "Camera synced"}]
+
     def test_axis_widget_click_moves_the_camera_and_reports_it(self, run_strip):
         report = run_strip(controls_strip_snippet("fig", show_lock_btn=False), [
             {"event": {"id": "cs-svg-axes-fig", "type": "click", "attributes": {"data-dir": "1,0,0"}}},

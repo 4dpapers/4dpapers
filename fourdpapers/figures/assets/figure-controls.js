@@ -47,6 +47,13 @@
   function _postCam(r){var d=_camData(r);_camWatchSig=_camSigFromData(d);parent.postMessage({type:"4dpaper-camera",fig_id:FIG_ID,camera:d},"*");}
   function _sendCam(r){if(_locked)return;var now=Date.now();if(now<_camSuppressUntil)return;if(now-_camLastSent<40)return;_camLastSent=now;_postCam(r);}
   function _watchCam(){if(_renderer&&!_locked&&Date.now()>=_camSuppressUntil){var sig=_camSig(_renderer);if(_camWatchSig&&sig!==_camWatchSig)_sendCam(_renderer);_camWatchSig=sig;}requestAnimationFrame(_watchCam);}
+  // The scene is framed for the size it was rendered at (DESIGN_ASPECT). In a
+  // narrower frame (a time-series strip, a panel cell) a vertical view angle
+  // would crop the sides; the same angle applied horizontally keeps the
+  // whole width in view instead.
+  var _baseViewAngle=null;
+  function _fitAspect(){var r=_getRenderer();if(!r)return;var cam=r.getActiveCamera();if(!cam||!cam.setUseHorizontalViewAngle||!cam.getViewAngle)return;var c=document.querySelector("canvas");var w=c?c.clientWidth:window.innerWidth,h=c?c.clientHeight:window.innerHeight;if(!w||!h)return;if(_baseViewAngle===null)_baseViewAngle=cam.getViewAngle();if(w/h<DESIGN_ASPECT){cam.setUseHorizontalViewAngle(true);cam.setViewAngle(2*Math.atan(Math.tan(_baseViewAngle*Math.PI/360)*DESIGN_ASPECT)*180/Math.PI);}else{cam.setUseHorizontalViewAngle(false);cam.setViewAngle(_baseViewAngle);}if(r.resetCameraClippingRange)r.resetCameraClippingRange();if(window.renderWindow&&window.renderWindow.render)window.renderWindow.render();}
+  window.addEventListener("resize",function(){_fitAspect();});
   var _svg=null;
   function _drawAxes(){if(!_renderer||!_svg)return;var cam=_renderer.getActiveCamera(),pos=cam.getPosition(),fp=cam.getFocalPoint(),vup=cam.getViewUp(),vd=_n3([fp[0]-pos[0],fp[1]-pos[1],fp[2]-pos[2]]),right=_n3(_cr(vd,vup)),up=_cr(right,vd),cx=28,cy=28,R=22;function proj(v){return[cx+R*_dt(v,right),cy-R*_dt(v,up)];}var axes=[{w:[1,0,0],col:"#ff6666",lcol:"#ff9999",lbl:"X",hpd:'data-dir="1,0,0"'},{w:[0,1,0],col:"#66cc66",lcol:"#99cc99",lbl:"Y",hpd:'data-dir="0,1,0"'},{w:[0,0,1],col:"#6699ff",lcol:"#99aaff",lbl:"Z",hpd:'data-dir="0,0,1"'}];var h="";axes.forEach(function(ax){var tip=proj(ax.w),tx=tip[0].toFixed(1),ty=tip[1].toFixed(1),dx=tip[0]-cx,dy=tip[1]-cy,len=Math.sqrt(dx*dx+dy*dy)||1,nx=-dy/len*3.5,ny=dx/len*3.5,bx1=(tip[0]-dx/len*7+nx).toFixed(1),by1=(tip[1]-dy/len*7+ny).toFixed(1),bx2=(tip[0]-dx/len*7-nx).toFixed(1),by2=(tip[1]-dy/len*7-ny).toFixed(1);h+='<line x1="'+cx+'" y1="'+cy+'" x2="'+tx+'" y2="'+ty+'" '+ax.hpd+' stroke="'+ax.col+'" stroke-width="2.5"/>';h+='<polygon points="'+tx+","+ty+" "+bx1+","+by1+" "+bx2+","+by2+'" '+ax.hpd+' fill="'+ax.col+'"/>';h+='<text x="'+(tip[0]+dx/len*5).toFixed(1)+'" y="'+(tip[1]+dy/len*5+3).toFixed(1)+'" '+ax.hpd+' font-size="9" fill="'+ax.lcol+'" font-family="monospace">'+ax.lbl+'</text>';});_svg.innerHTML=h;}
   function _axLoop(){_drawAxes();requestAnimationFrame(_axLoop);}
@@ -61,6 +68,7 @@
             _cont.addEventListener("wheel",function(e){e.preventDefault();},{passive:false});
           }
           _bindControls();
+          _fitAspect();
           _svg=document.getElementById("cs-svg-axes-__FIGSAFE__");if(_svg){_svg.addEventListener("click",function(e){var dv=e.target.getAttribute("data-dir");if(!dv)return;if(_locked){if(typeof _showLockedBadge==="function")_showLockedBadge();return;}csSetView___FIGSAFE__(dv.split(",").map(Number));});_axLoop();}
           if(TIME_DATA[ACTIVE_FIELD]&&TIME_DATA[ACTIVE_FIELD].length>1)_setTimeFrame(_timeIdx,true);
           document.addEventListener("pointerup",function(){_sendCam(_renderer);});

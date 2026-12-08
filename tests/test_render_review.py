@@ -132,7 +132,9 @@ def test_colour_range_is_the_one_the_reader_reports(paper, screenshots):
     paper.write("main.qmd", shortcode("4d-image", id="fig", src="data/niederer.vtk.series", field="Vm"))
     assert paper.run().code == 0
     with open_dataset(paper.root / "data" / "niederer.vtk.series") as dataset:
-        expected = [pytest.approx(bound, rel=1e-6) for bound in dataset.field_range("Vm")]
+        low, high = dataset.field_range("Vm")
+    # Up to rounding noise at zero (the reader reports -1.96e-15 for the lower bound).
+    expected = [pytest.approx(bound, rel=1e-6, abs=(high - low) * 1e-9) for bound in (low, high)]
     assert read_figure_html(paper.figures / "fig.html").range_on_load == expected
     assert list(screenshots.for_file("fig.png").mesh["clim"]) == expected
 
@@ -321,3 +323,24 @@ def test_comment_opener_inside_inline_code_does_not_hide_later_figures():
         "<!-- a real comment -->\n"
     )
     assert [code.attrs.get("id") for code in iter_shortcodes(text)] == ["real"]
+
+
+def test_a_bound_that_is_rounding_noise_is_shown_as_zero(paper, screenshots):
+    """The colour bar of the example printed its lower bound as -1.96e-15."""
+    values = np.linspace(0.0, 1.5, 25).astype(np.float64)
+    values[0] = -1.96e-15
+    mesh = plane(value=values)
+    mesh.save(paper.root / "a.vtp")
+    paper.write("main.qmd", shortcode("4d-image", id="fig", src="a.vtp", field="f"))
+    assert paper.run().code == 0
+    assert read_figure_html(paper.figures / "fig.html").range_on_load == [0.0, 1.5]
+    assert list(screenshots.for_file("fig.png").mesh["clim"]) == [0.0, 1.5]
+
+
+def test_a_small_real_bound_is_kept(paper, screenshots):
+    values = np.linspace(0.0, 1.5, 25)
+    values[0] = -1e-6
+    plane(value=values).save(paper.root / "a.vtp")
+    paper.write("main.qmd", shortcode("4d-image", id="fig", src="a.vtp", field="f"))
+    assert paper.run().code == 0
+    assert read_figure_html(paper.figures / "fig.html").range_on_load == [pytest.approx(-1e-6), 1.5]

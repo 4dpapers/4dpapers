@@ -237,7 +237,7 @@
     var id = data.fig_id;
     if (!isFigId(id)) return;
     loadLock(id).then(function (locked) {
-      send(frame, { type: '4dpaper-lock-state', fig_id: id, locked: locked });
+      send(frame, { type: '4dpaper-lock-state', fig_id: id, locked: locked, persist: CAN_PERSIST });
     });
   }
 

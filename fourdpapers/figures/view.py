@@ -374,6 +374,19 @@ class FigureView:
         }
 
 
+# A bound this close to zero, relative to the span, is rounding noise in the
+# data (-1.96e-15 for a potential at rest) and would print as such on a colour bar.
+_NOISE = 1e-9
+
+
+def _without_rounding_noise(lo: float, hi: float) -> tuple[float, float]:
+    span = hi - lo
+    if span > 0:
+        lo = 0.0 if abs(lo) < span * _NOISE else lo
+        hi = 0.0 if abs(hi) < span * _NOISE else hi
+    return lo, hi
+
+
 def _values_per_frame(reference) -> int:
     if reference is None:
         return 0
@@ -430,7 +443,7 @@ def _resolve(
             if rng is not None:
                 lo, hi = min(lo, rng[0]), max(hi, rng[1])
         if lo <= hi:
-            ranges[name] = (lo, hi)
+            ranges[name] = _without_rounding_noise(lo, hi)
 
     return FigureView(
         session=session, field=field, fields=switchable, step=step,
