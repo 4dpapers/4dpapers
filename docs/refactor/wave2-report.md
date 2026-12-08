@@ -61,12 +61,18 @@ through `docker compose exec`: the same `validate`, `render --to html`, `render
 
 ## Verification
 
-- Local (Python 3.14, macOS): 1377 passed, 2 skipped (the two opt-in Quick
-  Export browser tests). Wave 1 ended at 1169 passed.
-- Python 3.11 in the image: full suite and browser tests pass.
-- Docker: image builds; smoke test passes; `docker compose up` on the example
-  compiles, renders HTML and PDF; the production overlay refuses to start
-  without a key.
+- Local (Python 3.14, macOS), at `22e0832`: 1383 passed, 2 skipped (the two
+  opt-in Quick Export browser tests); 49 JavaScript tests. Wave 1 ended at
+  1169 passed.
+- Python 3.11 in the image built from `22e0832` (file hashes checked against
+  the commit): 1382 passed, 3 skipped (the two opt-in tests and one that needs a
+  case-insensitive filesystem), browser tests included; 49 JavaScript tests.
+- Docker, image built from `22e0832`: smoke test passes; `docker compose up`
+  on the example validates, compiles, renders HTML and PDF; the production
+  overlay refuses to start without a key (checked on the previous build).
+- In Chrome: the HTML export and the dashboard were opened and used (fields,
+  time, rotation, paper view, PDF export); see the commit `22e0832` for what
+  that turned up and fixed.
 
 ## Open, for the owner
 
