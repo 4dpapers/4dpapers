@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pyvista as pv
+from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOParallel import vtkPOpenFOAMReader
 
 from ._blocks import combine
@@ -31,7 +32,7 @@ def _names(count: int, name_at) -> list[str]:
     return [name_at(i) for i in range(count)]
 
 
-def _enable_arrays(reader: Algorithm) -> None:
+def _enable_arrays(reader: Algorithm, *, with_patches: bool = False) -> None:
     # Re-enabled before every read: fields first written at a later time are
     # listed by the reader but start out disabled.
     reader.EnableAllCellArrays()
@@ -39,7 +40,14 @@ def _enable_arrays(reader: Algorithm) -> None:
     patches = _names(reader.GetNumberOfPatchArrays(), reader.GetPatchArrayName)
     if _INTERNAL in patches:
         for patch in patches:
-            reader.SetPatchArrayStatus(patch, int(patch == _INTERNAL))
+            # A decomposed case also reads its physical boundary patches: their
+            # face values give the points on the boundary their values.
+            wanted = patch == _INTERNAL or (with_patches and patch.startswith("patch/"))
+            reader.SetPatchArrayStatus(patch, int(wanted))
+
+
+def _enable_arrays_and_patches(reader: Algorithm) -> None:
+    _enable_arrays(reader, with_patches=True)
 
 
 def _time_directories(directory: Path, *, with_files: bool = False) -> dict[float, Path]:
@@ -81,31 +89,74 @@ def _prefers_reconstructed(case: Path, processors: list[Path]) -> bool:
     return all(len(_time_directories(p, with_files=True)) <= whole for p in processors)
 
 
-def _merge_processors(mesh: pv.UnstructuredGrid) -> pv.UnstructuredGrid:
+def _merge_processors(mesh: pv.UnstructuredGrid, boundary: pv.MultiBlock | None) -> pv.UnstructuredGrid:
     """Join the per-processor meshes into one, with point data as in a serial read.
 
     Each processor carries its own copy of the points on processor boundaries;
     without merging them the interfaces render as walls. The reader also
-    interpolates cell data to points one processor at a time, so a point
-    on a seam only sees its own processor's cells (and the processor patch as
-    if it were a wall). Those points are recomputed from the merged cells,
-    which is what the reader does with a whole mesh at points that are not on
-    a boundary patch. Seam points that are also on a boundary patch get the
-    plain cell average, where a whole mesh would use the patch values, which
-    differ for anything but zero-gradient patches.
+    interpolates cell data to points one processor at a time, treating each
+    processor boundary as a wall, so point values near the seams are wrong.
+
+    For a whole case the reader gives a point the plain mean of the cells
+    around it, and a point on the boundary the plain mean of the values on the
+    boundary faces around it. Both are recomputed here on the merged mesh, so
+    a decomposed case reads exactly like its reconstructed twin.
     """
-    merged = mesh.clean(tolerance=0.0, produce_merge_map=True, average_point_data=False)
-    sources = merged.field_data["PointMergeMap"]
-    del merged.field_data["PointMergeMap"]
-    seam = np.bincount(sources, minlength=merged.n_points) > 1
-    if seam.any():
-        averaged = merged.cell_data_to_point_data()
-        for name in merged.point_data.keys():
-            values = np.array(merged.point_data[name])
-            if name in merged.cell_data and name in averaged.point_data and values.dtype.kind == "f":
-                values[seam] = averaged.point_data[name][seam]
-                merged.point_data[name] = values
+    merged = mesh.clean(tolerance=0.0, produce_merge_map=False, average_point_data=False)
+    fields = [
+        name for name in merged.point_data.keys()
+        if name in merged.cell_data and np.asarray(merged.point_data[name]).dtype.kind == "f"
+    ]
+    if not fields:
+        return merged
+    from_cells = merged.cell_data_to_point_data(pass_cell_data=False)
+    sums, counts = _boundary_face_means(merged, boundary, fields)
+    on_boundary = counts > 0
+    for name in fields:
+        values = np.array(from_cells.point_data[name], dtype=np.float64)
+        if name in sums:
+            shape = (-1,) + values.shape[1:]
+            values[on_boundary] = (sums[name][on_boundary].reshape(shape)
+                                   / counts[on_boundary].reshape((-1,) + (1,) * (values.ndim - 1)))
+        merged.point_data[name] = values.astype(np.asarray(merged.point_data[name]).dtype)
     return merged
+
+
+def _boundary_face_means(merged: pv.UnstructuredGrid, boundary: pv.MultiBlock | None, fields: list[str]):
+    """Per merged point: the sum of each field over the boundary faces that touch
+    it, and how many faces that is."""
+    counts = np.zeros(merged.n_points, dtype=np.int64)
+    sums: dict[str, np.ndarray] = {}
+    if boundary is None:
+        return sums, counts
+    points = np.ascontiguousarray(merged.points)
+    index = {row.tobytes(): i for i, row in enumerate(points)}
+    patches = [patch for patch in _leaves(boundary) if patch is not None and patch.n_cells]
+    for patch in patches:
+        polys = patch.GetPolys()
+        offsets = vtk_to_numpy(polys.GetOffsetsArray()).astype(np.int64)
+        connectivity = vtk_to_numpy(polys.GetConnectivityArray()).astype(np.int64)
+        patch_points = np.ascontiguousarray(np.asarray(patch.points, dtype=points.dtype))
+        try:
+            to_merged = np.fromiter((index[row.tobytes()] for row in patch_points), np.int64, len(patch_points))
+        except KeyError:
+            raise ReaderError("a boundary patch has a point that is not on the merged mesh") from None
+        face_of = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
+        targets = to_merged[connectivity]
+        np.add.at(counts, targets, 1)
+        for name in fields:
+            if name not in patch.cell_data:
+                continue
+            face_values = np.asarray(patch.cell_data[name], dtype=np.float64)
+            acc = sums.setdefault(name, np.zeros((merged.n_points,) + face_values.shape[1:]))
+            np.add.at(acc, targets, face_values[face_of])
+    return sums, counts
+
+
+def _leaves(block) -> list:
+    if isinstance(block, pv.MultiBlock):
+        return [leaf for child in block for leaf in _leaves(child)]
+    return [block]
 
 
 class OpenFOAMDataset(PipelineDataset):
@@ -129,7 +180,8 @@ class OpenFOAMDataset(PipelineDataset):
         reader = vtkPOpenFOAMReader()
         reader.SetCaseType(_DECOMPOSED if self._decomposed else _RECONSTRUCTED)
         reader.SetFileName(str(path))
-        super().__init__(path, reader, cache_size, prepare=_enable_arrays, select=self._internal_mesh)
+        prepare = _enable_arrays_and_patches if self._decomposed else _enable_arrays
+        super().__init__(path, reader, cache_size, prepare=prepare, select=self._internal_mesh)
         self._processor_times = {p.name: _time_directories(p) for p in processors} if self._decomposed else {}
         if self._decomposed:
             # The reader lists the times of processor0 only; a time any processor has is a step.
@@ -162,7 +214,8 @@ class OpenFOAMDataset(PipelineDataset):
     def _internal_mesh(self, output: pv.DataObject) -> pv.DataSet | None:
         mesh = output[_INTERNAL] if _INTERNAL in output.keys() else combine(output)
         if self._decomposed and isinstance(mesh, pv.UnstructuredGrid):
-            mesh = _merge_processors(mesh)
+            boundary = output["boundary"] if "boundary" in output.keys() else None
+            mesh = _merge_processors(mesh, boundary)
         return mesh
 
     def _all_fields(self) -> Fields:

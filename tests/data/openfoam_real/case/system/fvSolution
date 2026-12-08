@@ -1,0 +1,6 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  Written for the 4Dpapers test suite (not derived from an OpenFOAM tutorial).
+\*---------------------------------------------------------------------------*/
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers { T { solver PBiCGStab; preconditioner DILU; tolerance 1e-10; relTol 0; } }
+SIMPLE { nNonOrthCorr 0; }
