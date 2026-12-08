@@ -42,6 +42,7 @@ if _imported_lib != _expected_lib:
     )
     sys.exit(1)
 
+from fourdpapers.figure_state import FigureState  # noqa: E402
 from fourdpapers.project import Project, current_project  # noqa: E402
 
 from fourdpaper.lib.graph import generate_graph_figure  # noqa: E402
@@ -56,7 +57,7 @@ from fourdpaper.lib.render import (  # noqa: E402
 from fourdpaper.lib.state import load_styles, resolve_style, select_field_and_time  # noqa: E402
 from fourdpaper.lib.timeseries import expand_timeseries_steps, planned_frame_count  # noqa: E402
 from fourdpaper.lib.utils import (  # noqa: E402
-    code_fingerprint, fingerprint, outputs_fresh, read_json, resolve_src_path, write_meta,
+    code_fingerprint, fingerprint, outputs_fresh, read_json, resolve_src_path, source_signature, write_meta,
 )
 from fourdpaper.lib.view import close_sessions, open_session, resolve_multi_view, resolve_view  # noqa: E402
 
@@ -154,20 +155,44 @@ class Build:
         return self.project.figure_path(fig_id, suffix)
 
     def source(self, src: str) -> Path:
-        path = resolve_src_path(src, self.project)
-        if not path.exists():
-            raise FileNotFoundError(f"source not found: {path}")
-        return path
+        return resolve_src_path(src, self.project)
 
-    def run(self, fig_id: str, outputs: list[Path], inputs: dict, deps: list[Path], generate) -> None:
-        """Generate a figure unless its outputs already match `inputs` and are newer than `deps`."""
-        digest = fingerprint({"code": self.code, **inputs})
+    def run(
+        self, fig_id: str, outputs: list[Path], inputs: dict, sources: list[Path], camera_ids: list[str], generate,
+    ) -> None:
+        """Generate a figure unless its outputs were built from these very inputs.
+
+        The fingerprint covers `inputs`, the generator code, every file behind
+        each of `sources` (name, size, modification time) and the saved
+        cameras of `camera_ids`.
+        """
         meta_path = self.path(fig_id, ".meta.json")
-        if outputs_fresh(outputs, meta_path, digest, deps):
+        missing = [src for src in dict.fromkeys(sources) if not src.exists()]
+        if missing:
+            # A paper is often checked out without its data. The figures it
+            # already has are still the figures of that data.
+            if meta_path.is_file() and outputs and all(path.is_file() for path in outputs):
+                _log(
+                    f"WARNING: figure '{fig_id}': source not found: {missing[0]} — keeping the "
+                    "figure generated earlier."
+                )
+                return
+            raise FileNotFoundError(f"source not found: {missing[0]}")
+
+        state = FigureState(self.project)
+        digest = fingerprint({
+            "code": self.code,
+            **inputs,
+            "sources": [source_signature(src) for src in sources],
+            "cameras": [state.load_camera(camera_id) for camera_id in camera_ids],
+        })
+        if outputs_fresh(outputs, meta_path, digest):
             _log(f"{fig_id}: up to date — skipping.")
             return
         _log(f"{fig_id}: generating …")
         self.figures_dir.mkdir(parents=True, exist_ok=True)
+        # Until this build finishes, nothing on disk may pass for its result.
+        meta_path.unlink(missing_ok=True)
         write_meta(meta_path, digest, generate())
 
 
@@ -180,7 +205,7 @@ def _image(spec: ImageSpec, build: Build) -> None:
     def generate() -> dict:
         view = resolve_view(
             src, field=field, fields=spec.fields, time_spec=time,
-            stride=spec.stride, decimate=spec.decimate, label=spec.id,
+            stride=spec.stride, decimate=spec.decimate, label=spec.id, fallback_field=spec.field,
         )
         generate_html_figure(view, out_html, fig_id=spec.id, **style)
         generate_png_figure(view, out_png, fig_id=spec.id, **style)
@@ -189,8 +214,7 @@ def _image(spec: ImageSpec, build: Build) -> None:
     build.run(
         spec.id, [out_html, out_png],
         {"spec": asdict(replace(spec, origin="")), "src": str(src), "field": field, "time": time, "style": style},
-        [src, build.project.camera_path(spec.id)],
-        generate,
+        [src], [spec.id], generate,
     )
 
 
@@ -214,8 +238,7 @@ def _video(spec: VideoSpec, build: Build) -> None:
     build.run(
         spec.id, list(outputs.values()),
         {"spec": asdict(replace(spec, origin="")), "src": str(src)},
-        [src, build.project.camera_path(spec.id)],
-        generate,
+        [src], [spec.id], generate,
     )
 
 
@@ -226,6 +249,7 @@ def _panel(spec: PanelSpec, build: Build) -> None:
         cells.append(PanelCell(
             id=sub.id, src=build.source(sub.src), field=field, fields=sub.fields, time=time,
             stride=sub.stride, decimate=sub.decimate, style=resolve_style(build.styles, sub.style, field),
+            fallback_field=sub.field,
         ))
     outputs = [build.path(spec.id, ".manifest.json"), build.path(spec.id, ".png")]
     for cell in cells:
@@ -235,7 +259,7 @@ def _panel(spec: PanelSpec, build: Build) -> None:
         spec.id, outputs,
         {"kind": spec.kind, "layout": spec.layout, "height": spec.height,
          "camera_mode": spec.camera_mode, "cells": [asdict(cell) for cell in cells]},
-        [cell.src for cell in cells] + [build.project.camera_path(i) for i in camera_ids],
+        [cell.src for cell in cells], camera_ids,
         lambda: generate_panel(
             spec.id, cells, build.figures_dir,
             layout=spec.layout, height=spec.height, camera_mode=spec.camera_mode,
@@ -261,7 +285,7 @@ def _timeseries(spec: TimeseriesSpec, build: Build) -> None:
         cells = [
             PanelCell(
                 id=f"{spec.id}-{i}", src=src, field=fields[i], fields=(), time=str(step),
-                stride=1, decimate=spec.decimate, style=styles[i],
+                stride=1, decimate=spec.decimate, style=styles[i], fallback_field=spec.field,
             )
             for i, step in enumerate(steps)
         ]
@@ -279,8 +303,7 @@ def _timeseries(spec: TimeseriesSpec, build: Build) -> None:
     build.run(
         spec.id, outputs,
         {"spec": asdict(replace(spec, origin="")), "src": str(src), "fields": fields, "styles": styles},
-        [src, build.project.camera_path(spec.id)],
-        generate,
+        [src], [spec.id], generate,
     )
 
 
@@ -290,7 +313,7 @@ def _graph(spec: GraphSpec, build: Build) -> None:
     build.run(
         spec.id, [out_html, out_png],
         {"kind": spec.kind, "src": str(src)},
-        [src, build.project.camera_path(spec.id)],
+        [src], [spec.id],
         lambda: generate_graph_figure(spec.id, src, out_html, out_png),
     )
 
@@ -313,8 +336,7 @@ def _multi_image(spec: MultiImageSpec, build: Build) -> None:
     build.run(
         spec.id, [out_html, out_png],
         {"kind": spec.kind, "sources": sources, "time": time, "stride": spec.stride, "colors": colors},
-        [source["src"] for source in sources] + [build.project.camera_path(spec.id)],
-        generate,
+        [source["src"] for source in sources], [spec.id], generate,
     )
 
 

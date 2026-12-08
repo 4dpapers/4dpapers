@@ -14,8 +14,11 @@ from pathlib import Path
 import numpy as np
 
 from fourdpapers.project import current_project
+from fourdpapers.readers import ReaderError, open_dataset
 
-from .mesh import SURFACE_POINT_IDS, decimate_surface, parse_decimate_spec, prepare_surface
+from .mesh import (
+    SOURCE_POINT_COUNT, SURFACE_POINT_IDS, decimate_surface, parse_decimate_spec, prepare_surface,
+)
 
 _MAX_OPEN_SESSIONS = 4
 _MAX_CACHED_SURFACES = 8
@@ -95,10 +98,12 @@ def values_on_reference(reference, fields: PointFields, field: str) -> np.ndarra
     if values is None:
         return None
     if SURFACE_POINT_IDS in reference.point_data:
-        ids = np.asarray(reference.point_data[SURFACE_POINT_IDS]).astype(np.int64)
-        if ids.size and ids.max() < values.size:
-            return values[ids]
-    if values.size == reference.n_points:
+        # The ids index the surface the reference was decimated from. They mean
+        # nothing on a step whose surface has another number of points.
+        counts = reference.field_data[SOURCE_POINT_COUNT] if SOURCE_POINT_COUNT in reference.field_data else ()
+        if len(counts) == 1 and int(counts[0]) == values.size:
+            return values[np.asarray(reference.point_data[SURFACE_POINT_IDS]).astype(np.int64)]
+    elif values.size == reference.n_points:
         return values
     # The mesh changed topology between timesteps: each reference point takes
     # the value of the nearest point of this step's surface.
@@ -123,7 +128,9 @@ class _LRU:
         value = build()
         self._items[key] = value
         while len(self._items) > self._maxsize:
-            self._items.popitem(last=False)
+            _, dropped = self._items.popitem(last=False)
+            if isinstance(dropped, Session):
+                dropped.close()
         return value
 
     def clear(self) -> None:
@@ -131,28 +138,30 @@ class _LRU:
 
 
 class Session:
-    """One loaded data source plus what has been derived from it.
+    """One open data source plus what has been derived from it.
 
-    Derived surfaces are keyed by timestep index inside the session that owns
-    the data, never by object identity, and are bounded.
+    Meshes are read on demand through the reader's bounded cache. Derived
+    surfaces are keyed by timestep index and bounded too; per-step colour
+    ranges are small and kept for the life of the session.
     """
 
     def __init__(self, src_path: Path) -> None:
-        from scripts.data_loader import SimulationData
-
         self.src = Path(src_path)
-        self.sim = SimulationData(str(src_path)).load()
+        self.dataset = open_dataset(self.src)
         self._surfaces = _LRU(_MAX_CACHED_SURFACES)
         self._references = _LRU(_MAX_CACHED_REFERENCES)
         self._ranges: dict[tuple[int, str], tuple[float, float] | None] = {}
 
+    def close(self) -> None:
+        self.dataset.close()
+
     @property
     def n_steps(self) -> int:
-        return int(self.sim.n_steps)
+        return self.dataset.n_steps
 
     @property
     def time_steps(self) -> list[float]:
-        return list(self.sim.time_steps)
+        return list(self.dataset.time_steps)
 
     def time_label(self, step: int) -> str:
         times = self.time_steps
@@ -165,26 +174,37 @@ class Session:
         return min(range(len(times)), key=lambda i: abs(times[i] - time_value))
 
     def fields_at(self, step: int) -> PointFields | None:
-        """The renderable surface of one timestep, or None if the reader has no mesh there."""
+        """The renderable surface of one timestep, or None when there is no such step."""
 
         def build():
-            mesh = self.sim.get_mesh(step)
-            return None if mesh is None else PointFields(prepare_surface(mesh))
+            try:
+                mesh = self.dataset.mesh(step)
+            except IndexError:
+                return None
+            return PointFields(prepare_surface(mesh))
 
         return self._surfaces.get(step, build)
 
     def field_names_at(self, step: int) -> list[str]:
-        fields = self.fields_at(step)
-        if fields is None:
+        if not 0 <= step < self.n_steps:
             return []
-        return sorted(set(fields.surface.point_data.keys()) | set(fields.surface.cell_data.keys()))
+        names = self.dataset.fields(step)
+        return sorted({*names.point, *names.cell})
+
+    def has_field(self, step: int, field: str) -> bool:
+        return bool(field) and field in self.field_names_at(step)
 
     def field_range(self, step: int, field: str) -> tuple[float, float] | None:
+        """The reader's range of `field` at `step` (the whole mesh, not only the
+        surface drawn); None when the step lacks the field or it has no finite value."""
         key = (step, field)
         if key not in self._ranges:
-            fields = self.fields_at(step)
-            values = fields.get(field) if fields is not None else None
-            self._ranges[key] = None if values is None else finite_range(values)
+            try:
+                # Through the cache, so the fields of one step cost one read.
+                self.dataset.mesh(step)
+                self._ranges[key] = self.dataset.field_range(field, [step])
+            except (KeyError, IndexError, ReaderError):
+                self._ranges[key] = None
         return self._ranges[key]
 
     def reference(self, step: int, decimate: str, label: str = ""):
@@ -219,6 +239,8 @@ def open_session(src_path: Path) -> Session:
 
 
 def close_sessions() -> None:
+    for session in list(_sessions._items.values()):
+        session.close()
     _sessions.clear()
 
 
@@ -239,6 +261,22 @@ def cap_frames(steps: list[int], values_per_frame: int) -> list[int]:
     return list(dict.fromkeys(picks))
 
 
+def candidate_steps(session: Session, fields: tuple[str, ...], stride: int) -> list[int]:
+    """Every `stride`-th step and the final one, without the steps that lack a
+    requested field (solvers often write setup-only fields at step 0)."""
+    n = session.n_steps
+    if n <= 0:
+        return []
+    candidates = list(range(0, n, max(1, int(stride))))
+    if candidates[-1] != n - 1:
+        candidates.append(n - 1)
+    wanted = [f for f in fields if f]
+    if wanted:
+        complete = [step for step in candidates if all(session.has_field(step, f) for f in wanted)]
+        candidates = complete or candidates
+    return candidates
+
+
 def timeline_steps(
     session: Session,
     fields: tuple[str, ...],
@@ -248,28 +286,13 @@ def timeline_steps(
 ) -> tuple[int, ...]:
     """The steps a figure can move through.
 
-    Every `stride`-th step, the final step, and always `shown_step`: the step
-    a figure opens on must be one it can display. Steps missing a requested
-    field are left out (solvers often write setup-only fields at step 0).
+    The candidate steps thinned to the frame budget, and always `shown_step`:
+    the step a figure opens on must be one it can display.
     `values_per_frame=None` disables the frame budget.
     """
-    n = session.n_steps
-    if n <= 1:
+    if session.n_steps <= 1:
         return ()
-    stride = max(1, int(stride))
-    candidates = list(range(0, n, stride))
-    if candidates[-1] != n - 1:
-        candidates.append(n - 1)
-
-    wanted = [f for f in fields if f]
-    if wanted:
-        complete = []
-        for step in candidates:
-            at_step = session.fields_at(step)
-            if at_step is not None and all(at_step.has(f) for f in wanted):
-                complete.append(step)
-        candidates = complete or candidates
-
+    candidates = candidate_steps(session, fields, stride)
     if values_per_frame is not None:
         candidates = cap_frames(candidates, values_per_frame)
     return tuple(sorted(set(candidates) | {shown_step}))
@@ -341,33 +364,46 @@ def _resolve(
     frame_budget: bool,
     extra_values_per_frame: int = 0,
     steps: tuple[int, ...] | None = None,
+    fallback_field: str = "",
 ) -> FigureView:
     reference = session.reference(step, decimate, label)
     if reference is None:
         raise RuntimeError(f"no mesh at step {step} in {session.src}")
+
+    if field and not session.has_field(step, field):
+        available = ", ".join(session.field_names_at(step)) or "none"
+        if fallback_field and fallback_field != field and session.has_field(step, fallback_field):
+            print(
+                f"WARNING: {label}: field '{field}' is not in {session.src.name} at step {step} "
+                f"(available: {available}) — showing '{fallback_field}' instead.",
+                file=sys.stderr,
+            )
+            field = fallback_field
+        else:
+            print(
+                f"WARNING: {label}: field '{field}' is not in {session.src.name} at step {step} "
+                f"(available: {available}) — rendering geometry only.",
+                file=sys.stderr,
+            )
 
     switchable = tuple(dict.fromkeys(f for f in ((field,) + tuple(fields)) if f))
     if steps is None:
         budget = _values_per_frame(reference) + extra_values_per_frame if frame_budget else None
         steps = timeline_steps(session, switchable, stride, step, budget)
 
+    # A field has one colour scale per source: over every candidate step, not
+    # over the frames this figure happens to embed. Figures of the same data
+    # (the frames of a time series, the cells of a panel) then read alike.
     ranges: dict[str, tuple[float, float]] = {}
     for name in switchable:
         lo, hi = float("inf"), float("-inf")
-        for at in (steps or (step,)):
+        for at in sorted({*candidate_steps(session, (), stride), *steps, step}):
             rng = session.field_range(at, name)
             if rng is not None:
                 lo, hi = min(lo, rng[0]), max(hi, rng[1])
         if lo <= hi:
             ranges[name] = (lo, hi)
 
-    at_shown = session.fields_at(step)
-    if field and (at_shown is None or not at_shown.has(field)):
-        print(
-            f"WARNING: {label}: field '{field}' is not in {session.src.name} at step {step} "
-            f"(available: {', '.join(session.field_names_at(step)) or 'none'}) — rendering geometry only.",
-            file=sys.stderr,
-        )
     return FigureView(
         session=session, field=field, fields=switchable, step=step,
         steps=tuple(steps), ranges=ranges, reference=reference,
@@ -384,12 +420,17 @@ def resolve_view(
     decimate: str = "auto",
     label: str = "figure",
     frame_budget: bool = True,
+    fallback_field: str = "",
 ) -> FigureView:
     """Resolve what a single-source figure shows.
 
-    The colour range of each field spans every step of the figure's timeline,
-    so colours mean the same thing at every frame and in the static export.
+    The colour range of each field is the reader's (`Dataset.field_range`)
+    over every `stride`-th step of the source, so colours mean the same thing
+    at every frame, in the static export, and in every figure of that source.
     NaNs are ignored and vector fields are measured by magnitude.
+
+    `fallback_field` is shown, with a warning, when `field` is not in the data
+    (a selection saved from the browser that no longer fits it).
     """
     session = open_session(src_path)
     if session.n_steps == 0:
@@ -400,7 +441,7 @@ def resolve_view(
     step = resolve_time_index(time_spec, session.n_steps)
     return _resolve(
         session, field=field, fields=tuple(fields), step=step, stride=stride,
-        decimate=decimate, label=label, frame_budget=frame_budget,
+        decimate=decimate, label=label, frame_budget=frame_budget, fallback_field=fallback_field,
     )
 
 

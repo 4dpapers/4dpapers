@@ -70,27 +70,41 @@ def apply_saved_plotly_camera(fig, fig_id: str) -> bool:
 _PER_POINT_KEYS = ("z", "text", "hovertext", "customdata", "ids", "error_x", "error_y")
 
 
-def _is_plain_polyline(trace: dict) -> bool:
-    """True for a 2-D line whose points carry nothing but their position.
+# Below this many points Plotly draws markers on a trace with no `mode`, and
+# there is no page weight to save.
+_MIN_POINTS_TO_SIMPLIFY = 1000
+
+
+def _is_plain_polyline(trace: dict, layout: dict) -> bool:
+    """True for a 2-D straight-segment line, on linear axes, whose points carry
+    nothing but their position.
 
     Only such a trace can lose points without changing what it says: markers,
-    bars, 3-D traces and per-point labels are data, not line detail.
+    bars, 3-D traces, per-point labels, step and spline shapes are data, not
+    line detail, and distances on a log axis are not what the simplifier measures.
     """
     if trace.get("type", "scatter") not in ("scatter", "scattergl"):
         return False
     if set(str(trace.get("mode", "lines")).split("+")) != {"lines"}:
         return False
+    if (trace.get("line") or {}).get("shape", "linear") != "linear":
+        return False
+    for key in ("xaxis", "yaxis"):
+        axis = str(trace.get(key, key[0]))
+        if (layout.get(f"{axis[0]}axis{axis[1:]}") or {}).get("type") not in (None, "linear", "-"):
+            return False
     return not any(key in trace for key in _PER_POINT_KEYS)
 
 
 def _simplify_traces(fig_dict: dict, fig_id: str) -> None:
     """Thin dense polylines (RDP, 0.1% of the plotted extent); they dominate the page weight."""
+    layout = fig_dict.get("layout") or {}
     for trace in fig_dict.get("data", []):
         xs = trace.get("x")
         ys = trace.get("y")
-        if not (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys) and len(xs) > 2):
+        if not (isinstance(xs, list) and isinstance(ys, list) and len(xs) == len(ys)):
             continue
-        if not _is_plain_polyline(trace):
+        if len(xs) < _MIN_POINTS_TO_SIMPLIFY or not _is_plain_polyline(trace, layout):
             continue
         simplified_x, simplified_y = rdp_simplify_xy(xs, ys)
         if len(simplified_x) < len(xs):

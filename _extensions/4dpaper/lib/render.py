@@ -297,6 +297,8 @@ class PanelCell:
     stride: int
     decimate: str
     style: dict
+    # Shown instead of `field` when the data does not have it (see resolve_view).
+    fallback_field: str = ""
 
 
 def parse_layout(layout: str) -> tuple[int, int]:
@@ -352,6 +354,7 @@ def generate_panel(
         view = resolve_view(
             cell.src, field=cell.field, fields=cell.fields, time_spec=cell.time,
             stride=cell.stride, decimate=cell.decimate, label=cell.id,
+            fallback_field=cell.fallback_field,
         )
         first = index == 0
         common = dict(
@@ -390,8 +393,16 @@ def generate_panel(
 
 
 def _video_frame_plotter(view: FigureView, step: int, camera: dict | None):
+    """One video frame: the surface of `step` itself, so a mesh that moves or
+    is remeshed between steps is drawn as it is at that step."""
+    at_step = view.session.fields_at(step)
+    values = at_step.get(view.field)
     pl = _new_plotter(_VIDEO_BACKGROUND)
-    _add_view(pl, view, step=step, cmap=_VIDEO_CMAP, axis_color="white", show_colorbar=True)
+    add_surface(
+        pl, at_step.surface,
+        field=view.field, values=values, clim=view.clim(), cmap=_VIDEO_CMAP,
+        show_colorbar=values is not None, scalar_bar_args={"title": view.field, "color": "white"},
+    )
     apply_camera(pl, camera)
     return pl
 

@@ -250,24 +250,15 @@ local function figure_iframe(fig_id, stem, extra_attrs, style)
     (extra_attrs or "") .. 'frameborder="0" style="' .. style .. '"></iframe>'
 end
 
--- Height for a single-figure iframe: the author's, else the one the figure
--- was generated with, else the default.
-local function figure_height(kwargs, stem)
-  local requested = css_length(kwargs, "height")
-  if requested then
-    return requested
-  end
-  local html = read_file(FIG_DIR .. stem .. ".html") or ""
-  local px = html:match("height:%s*(%d+%.?%d*)px")
-  if px then
-    return px .. "px"
-  end
-  return DEFAULT_FIGURE_HEIGHT
+-- Height for a single-figure iframe: the author's, else the default. Every
+-- generated figure fills its frame, so there is nothing to read from the file.
+local function figure_height(kwargs)
+  return css_length(kwargs, "height") or DEFAULT_FIGURE_HEIGHT
 end
 
 local function single_iframe_figure(fig_id, stem, kwargs, caption, overlay)
   local iframe = figure_iframe(fig_id, stem,
-    'width="100%" height="' .. figure_height(kwargs, stem) .. '" ', IFRAME_STYLE)
+    'width="100%" height="' .. figure_height(kwargs) .. '" ', IFRAME_STYLE)
   return interactive_html(figure_html(overlay and overlay(iframe) or iframe, caption))
 end
 
@@ -345,6 +336,15 @@ local function print_figure(id, caption, cells, cols)
     end
   end
 
+  if pandoc.utils.stringify(pandoc.Inlines(caption)) == "" and quarto.doc.isFormat("latex") then
+    -- pandoc writes \caption{} for an empty caption, and LaTeX prints that as
+    -- a lone "Figure N". A figure with nothing to say floats unnumbered.
+    return pandoc.Blocks({
+      pandoc.RawBlock("latex", "\\begin{figure}\n\\centering"),
+      pandoc.Plain(inlines),
+      pandoc.RawBlock("latex", "\\end{figure}"),
+    })
+  end
   return pandoc.Blocks({
     pandoc.Figure(
       { pandoc.Plain(inlines) },

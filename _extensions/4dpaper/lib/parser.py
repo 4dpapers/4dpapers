@@ -41,9 +41,7 @@ class Shortcode:
 
 
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _ESCAPED_SHORTCODE = re.compile(r"\{\{\{<.*?>\}\}\}", re.DOTALL)
-_BACKTICKS = re.compile(r"`+")
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 _SHORTCODE = re.compile(r"\{\{<\s*([^\s>]+)(.*?)>\}\}", re.DOTALL)
 _ARGUMENT = re.compile(
@@ -79,21 +77,35 @@ def _fence_spans(text: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _inline_code_spans(text: str) -> list[tuple[int, int]]:
+def _code_and_comment_spans(text: str) -> list[tuple[int, int]]:
+    """Inline code spans and HTML comments, whichever opens first winning: a
+    `<!--` written as code opens no comment, and a backtick inside a comment
+    opens no code span."""
     spans = []
-    resume = 0
-    for opener in _BACKTICKS.finditer(text):
-        if opener.start() < resume:
+    opener = re.compile(r"`+|<!--")
+    position = 0
+    while True:
+        found = opener.search(text, position)
+        if found is None:
+            return spans
+        if found.group(0) == "<!--":
+            end = text.find("-->", found.end())
+            if end < 0:
+                position = found.end()
+                continue
+            spans.append((found.start(), end + 3))
+            position = end + 3
             continue
         # A code span cannot cross a paragraph break; a stray backtick must not
         # swallow the rest of the document.
-        paragraph_end = _PARAGRAPH_BREAK.search(text, opener.end())
+        paragraph_end = _PARAGRAPH_BREAK.search(text, found.end())
         limit = paragraph_end.start() if paragraph_end else len(text)
-        closer = re.compile(r"(?<!`)`{%d}(?!`)" % len(opener.group(0))).search(text, opener.end(), limit)
+        closer = re.compile(r"(?<!`)`{%d}(?!`)" % len(found.group(0))).search(text, found.end(), limit)
         if closer:
-            spans.append((opener.start(), closer.end()))
-            resume = closer.end()
-    return spans
+            spans.append((found.start(), closer.end()))
+            position = closer.end()
+        else:
+            position = found.end()
 
 
 def _blank(text: str, spans: list[tuple[int, int]]) -> str:
@@ -139,12 +151,8 @@ def iter_shortcodes(text: str) -> Iterator[Shortcode]:
     the values, so such a figure could never be matched to a generated file.
     """
     masked = _blank(text, _fence_spans(text))
-    masked = _blank(
-        masked,
-        [m.span() for m in _HTML_COMMENT.finditer(masked)]
-        + [m.span() for m in _ESCAPED_SHORTCODE.finditer(masked)],
-    )
-    masked = _blank(masked, _inline_code_spans(masked))
+    masked = _blank(masked, [m.span() for m in _ESCAPED_SHORTCODE.finditer(masked)])
+    masked = _blank(masked, _code_and_comment_spans(masked))
     for match in _SHORTCODE.finditer(masked):
         attrs, positional = _tokenize_arguments(match.group(2))
         yield Shortcode(

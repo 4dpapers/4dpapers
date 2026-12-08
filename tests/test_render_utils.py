@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from fourdpaper.lib.utils import (
+    source_signature,
     code_fingerprint, fingerprint, outputs_fresh, resolve_src_path, write_meta,
 )
 from fourdpapers.project import Project
@@ -60,44 +61,79 @@ class TestFingerprint:
 
 class TestOutputsFresh:
     def _built(self, tmp_path, digest="abc"):
-        dep = tmp_path / "case.vtu"
-        dep.write_text("data")
-        os.utime(dep, (1_000, 1_000))
         outputs = [tmp_path / "fig.html", tmp_path / "fig.png"]
         for output in outputs:
             output.write_text("x")
-            os.utime(output, (2_000, 2_000))
         meta = tmp_path / "fig.meta.json"
         write_meta(meta, digest, {"step": 3})
-        return outputs, meta, dep
+        return outputs, meta
 
-    def test_fresh_when_inputs_match_and_outputs_are_newer(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
-        assert outputs_fresh(outputs, meta, "abc", [dep]) is True
+    def test_fresh_when_inputs_match_and_outputs_exist(self, tmp_path):
+        outputs, meta = self._built(tmp_path)
+        assert outputs_fresh(outputs, meta, "abc") is True
 
     def test_stale_when_inputs_changed(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
-        assert outputs_fresh(outputs, meta, "different", [dep]) is False
+        outputs, meta = self._built(tmp_path)
+        assert outputs_fresh(outputs, meta, "different") is False
 
     def test_stale_when_any_output_is_missing(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
+        outputs, meta = self._built(tmp_path)
         outputs[1].unlink()
-        assert outputs_fresh(outputs, meta, "abc", [dep]) is False
-
-    def test_stale_when_a_dependency_is_newer_than_the_oldest_output(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
-        os.utime(outputs[0], (5_000, 5_000))
-        os.utime(dep, (3_000, 3_000))
-        assert outputs_fresh(outputs, meta, "abc", [dep]) is False
+        assert outputs_fresh(outputs, meta, "abc") is False
 
     def test_stale_when_never_built(self, tmp_path):
-        assert outputs_fresh([tmp_path / "fig.html"], tmp_path / "fig.meta.json", "abc", []) is False
-
-    def test_missing_dependency_is_not_a_reason_to_rebuild(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
-        assert outputs_fresh(outputs, meta, "abc", [dep, tmp_path / "camera_fig.json"]) is True
+        assert outputs_fresh([tmp_path / "fig.html"], tmp_path / "fig.meta.json", "abc") is False
 
     def test_garbage_meta_file_means_stale(self, tmp_path):
-        outputs, meta, dep = self._built(tmp_path)
+        outputs, meta = self._built(tmp_path)
         meta.write_text("[1, 2")
-        assert outputs_fresh(outputs, meta, "abc", [dep]) is False
+        assert outputs_fresh(outputs, meta, "abc") is False
+
+
+class TestSourceSignature:
+    """What a figure's fingerprint knows about the files behind its source."""
+
+    def test_plain_file_is_its_own_size_and_time(self, tmp_path):
+        source = tmp_path / "a.vtu"
+        source.write_text("data")
+        before = source_signature(source)
+        assert [entry[0] for entry in before] == ["a.vtu"]
+        os.utime(source, (1_000, 1_000))
+        assert source_signature(source) != before
+
+    def test_series_and_pvd_include_their_members(self, tmp_path):
+        for name in ("s_0.vtp", "s_1.vtp", "unrelated.vtp"):
+            (tmp_path / name).write_text("x")
+        series = tmp_path / "s.vtp.series"
+        series.write_text('{"files": [{"name": "s_0.vtp", "time": 0}, {"name": "s_1.vtp", "time": 1}]}')
+        pvd = tmp_path / "s.pvd"
+        pvd.write_text('<VTKFile><Collection><DataSet timestep="0" file="s_1.vtp"/></Collection></VTKFile>')
+        assert [e[0] for e in source_signature(series)] == ["s.vtp.series", "s_0.vtp", "s_1.vtp"]
+        assert [e[0] for e in source_signature(pvd)] == ["s.pvd", "s_1.vtp"]
+        before = source_signature(series)
+        (tmp_path / "s_1.vtp").write_text("changed")
+        assert source_signature(series) != before
+
+    def test_case_marker_covers_the_whole_case(self, tmp_path):
+        (tmp_path / "0").mkdir()
+        (tmp_path / "0" / "T").write_text("t")
+        foam = tmp_path / "case.foam"
+        foam.write_text("")
+        before = source_signature(foam)
+        (tmp_path / "0.5").mkdir()
+        (tmp_path / "0.5" / "T").write_text("t")
+        assert source_signature(foam) != before
+
+    def test_xdmf_includes_the_heavy_data_it_names(self, tmp_path):
+        (tmp_path / "mesh.h5").write_text("x")
+        xdmf = tmp_path / "mesh.xdmf"
+        xdmf.write_text('<Xdmf><DataItem Format="HDF">mesh.h5:/points</DataItem></Xdmf>')
+        assert [e[0] for e in source_signature(xdmf)] == ["mesh.xdmf", "mesh.h5"]
+
+    def test_unreadable_index_and_missing_member_do_not_raise(self, tmp_path):
+        series = tmp_path / "bad.series"
+        series.write_text("{not json")
+        assert [e[0] for e in source_signature(series)] == ["bad.series"]
+        series.write_text('{"files": [{"name": "gone.vtp", "time": 0}]}')
+        assert source_signature(series)[1] == ["gone.vtp", None, None]
+

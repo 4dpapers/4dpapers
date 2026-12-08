@@ -485,15 +485,15 @@ def test_a_figure_whose_png_cannot_be_rendered_fails_the_render(paper, monkeypat
 
 
 def test_a_reader_that_calls_sys_exit_is_reported_as_a_figure_failure(paper, monkeypatch):
-    from scripts import data_loader
+    from fourdpaper.lib import view
 
     shutil.copytree(NIEDERER_DIR, paper.root / "data")
     paper.write("main.qmd", shortcode("4d-image", id="fig", src="data/niederer.vtk.series", field="Vm"))
 
-    def exiting_load(self):
+    def exiting_open(path, *args, **kwargs):
         raise SystemExit(3)
 
-    monkeypatch.setattr(data_loader.SimulationData, "load", exiting_load)
+    monkeypatch.setattr(view, "open_dataset", exiting_open)
 
     run = paper.run()
 

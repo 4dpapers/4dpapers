@@ -244,11 +244,11 @@ class TestVolumetricSource:
         rng = np.random.default_rng(1)
         series = write_series(tmp_path / "vec", [plane(U=rng.normal(size=(16, 3)))])
         view = resolve_view(series, field="U")
-        before = sorted(view.session.sim.get_mesh(0).point_data.keys())
+        before = sorted(view.session.dataset.mesh(0).point_data.keys())
 
         generate_png_figure(view, tmp_path / "project" / "state" / "figures" / "u.png", fig_id="u")
 
-        assert sorted(view.session.sim.get_mesh(0).point_data.keys()) == before
+        assert sorted(view.session.dataset.mesh(0).point_data.keys()) == before
 
 
 class TestMultiView:

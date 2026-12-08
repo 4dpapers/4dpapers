@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import sys
 from functools import lru_cache
 from pathlib import Path
@@ -70,25 +72,61 @@ def read_json(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def outputs_fresh(outputs: list[Path], meta_path: Path, expected_fingerprint: str, deps: list[Path]) -> bool:
-    """True when every output exists, was built from the same inputs, and is newer than `deps`.
-
-    `deps` are files whose content is not part of the fingerprint (the data
-    source, the saved camera); missing ones are ignored.
-    """
+def outputs_fresh(outputs: list[Path], meta_path: Path, expected_fingerprint: str) -> bool:
+    """True when every output exists and was built from the same inputs."""
     if read_json(meta_path).get("fingerprint") != expected_fingerprint:
         return False
+    return all(path.is_file() for path in outputs)
+
+
+_HEAVY_DATA = re.compile(r"""[^\s<>"':]+\.(?:h5|hdf5|hdf|bin|raw)""", re.IGNORECASE)
+
+
+def source_files(src: Path) -> list[Path]:
+    """Every file a data source is read from.
+
+    A source is often an index naming other files (a `.series` or `.pvd`), a
+    marker in a case directory (`.foam`), or a description of data stored
+    beside it (`.xdmf`, EnSight `.case`). The figure depends on all of them.
+    """
+    src = Path(src)
+    if src.is_dir():
+        return sorted(path for path in src.rglob("*") if path.is_file())
+    name = src.name.lower()
     try:
-        oldest = min(path.stat().st_mtime_ns for path in outputs)
-    except OSError:
-        return False
-    for dep in deps:
+        if name.endswith((".foam", ".openfoam")):
+            return sorted(path for path in src.parent.rglob("*") if path.is_file())
+        if name.endswith(".case"):
+            return sorted(path for path in src.parent.iterdir() if path.is_file())
+        members: list[str] = []
+        if name.endswith(".series"):
+            index = json.loads(src.read_text(encoding="utf-8"))
+            members = [entry["name"] for entry in index.get("files", []) if isinstance(entry.get("name"), str)]
+        elif name.endswith(".pvd"):
+            from xml.etree import ElementTree
+
+            members = [el.get("file") for el in ElementTree.parse(src).iter() if el.get("file")]
+        elif name.endswith((".xdmf", ".xmf")):
+            members = _HEAVY_DATA.findall(src.read_text(encoding="utf-8", errors="replace"))
+        return [src, *sorted({src.parent / member for member in members})]
+    except Exception:
+        # An index that cannot be read is the reader's to report; the figure
+        # then depends on the index alone.
+        return [src]
+
+
+def source_signature(src: Path) -> list:
+    """Name, size and modification time of every file behind a data source."""
+    base = src if src.is_dir() else src.parent
+    signature = []
+    for path in source_files(src):
         try:
-            if dep.stat().st_mtime_ns >= oldest:
-                return False
+            stat = path.stat()
         except OSError:
+            signature.append([os.path.relpath(path, base), None, None])
             continue
-    return True
+        signature.append([os.path.relpath(path, base), stat.st_size, stat.st_mtime_ns])
+    return signature
 
 
 def write_meta(meta_path: Path, expected_fingerprint: str, shows: dict | None) -> None:

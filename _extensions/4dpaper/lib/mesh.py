@@ -16,6 +16,9 @@ DECIMATE_TARGET_FACES = 150_000
 # any timestep are read through it, so a frame never needs to be re-decimated
 # or interpolated.
 SURFACE_POINT_IDS = "__4dp_surface_point_ids"
+# Field array beside it: the point count of that source surface. The ids are
+# only valid for a step whose surface has exactly this many points.
+SOURCE_POINT_COUNT = "__4dp_source_point_count"
 
 _DISK_CACHE_MAX_BYTES = 256 * 1024 * 1024
 _DISK_CACHE_SUFFIX = ".vtp"
@@ -266,6 +269,7 @@ def _load_cached_geometry(cache_file: Path, surface):
         cache_file.unlink(missing_ok=True)
         return None
     os.utime(cache_file)
+    cached.field_data[SOURCE_POINT_COUNT] = [int(surface.n_points)]
     return cached
 
 
@@ -319,6 +323,7 @@ def decimate_surface(surface, decimate_spec: str | None, *, label: str = "", cac
         if name != SURFACE_POINT_IDS:
             del result.point_data[name]
     result.cell_data.clear()
+    result.field_data[SOURCE_POINT_COUNT] = [int(surface.n_points)]
 
     pct = 100.0 * (1.0 - n_after / n_before)
     print(f"{label}: decimated {n_before:,} → {n_after:,} triangles ({pct:.1f}% reduction)", file=sys.stderr)

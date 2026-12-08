@@ -248,9 +248,13 @@ def test_app_mode_references_the_served_figure_with_a_content_version(results, c
     assert "data-fourd-inject" not in iframe
 
 
-def test_iframe_height_comes_from_the_generated_figure(results):
-    (iframe,) = tags(output(results, "export", "image"), "iframe")
-    assert iframe["height"] == "480px"
+@pytest.mark.parametrize("case", ["image", "graph"])
+def test_iframe_height_does_not_depend_on_what_the_figure_file_contains(results, case):
+    """The filter used to take the first `height:<n>px` in the figure's HTML,
+    which for a graph is a rule of plotly's own stylesheet (29px)."""
+    assert "height: 480px" in FIGURE_HTML
+    (iframe,) = tags(output(results, "export", case), "iframe")
+    assert iframe["height"] == "600px"
 
 
 def test_iframe_height_attribute_wins(results):
@@ -260,7 +264,7 @@ def test_iframe_height_attribute_wins(results):
 
 def test_invalid_height_is_ignored(results):
     (iframe,) = tags(output(results, "export", "image_bad_height"), "iframe")
-    assert iframe["height"] == "480px"
+    assert iframe["height"] == "600px"
     assert "onload" not in iframe
 
 
@@ -507,6 +511,8 @@ def test_latex_figure_without_caption_is_still_a_float(results, case):
     tex = latex(results, case)
     assert tex.count(r"\begin{figure}") == 1
     assert tex.count(r"\end{figure}") == 1
+    # An empty \caption{} prints a lone "Figure N" under the figure.
+    assert r"\caption" not in tex
 
 
 def test_latex_subimages_escape_author_paths_and_captions(results):

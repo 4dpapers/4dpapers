@@ -116,7 +116,14 @@ class FigureState:
         data = _read_json(self.project.field_path(fig_id))
         if not isinstance(data, dict):
             return {}
-        return {key: str(data[key]) for key in ("field", "time") if key in data}
+        selection = {}
+        for key in ("field", "time"):
+            value = data.get(key)
+            # A step may have been saved as a number; anything else that is
+            # not text (null, a list) is not a selection.
+            if isinstance(value, str) or (key == "time" and isinstance(value, int) and not isinstance(value, bool)):
+                selection[key] = str(value)
+        return selection
 
     def update_field(self, fig_id: str, payload: Any) -> dict[str, str]:
         """Merge ``field`` and/or ``time`` into the saved selection."""
