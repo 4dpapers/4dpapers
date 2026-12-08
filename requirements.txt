@@ -13,6 +13,9 @@ kaleido==0.2.1
 # Video figures (4d-video): imageio writes the MP4 through the PyAV backend.
 imageio>=2.34
 av>=12
+# Quarto runs a paper's Python cells (and any paper that declares
+# `jupyter: python3`) through this kernel.
+ipykernel>=6.0
 cryptography>=41.0.0
 numpy
 # Official images include meshio so the Gmsh, MED, and experimental Abaqus
