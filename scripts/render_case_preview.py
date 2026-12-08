@@ -16,17 +16,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import traceback
 from pathlib import Path
 
-from fourdpaper.lib.render import _get_simulation, generate_html_figure, generate_png_figure
-
-# App root resolved relative to this file: correct both in the repo layout and
-# in Docker, where scripts/ and _extensions/ are baked into /app while
-# PROJECT_ROOT=/workspace.
-_APP_ROOT = Path(__file__).resolve().parent.parent
+from fourdpaper.lib.render import generate_html_figure, generate_png_figure
+from fourdpaper.lib.view import close_sessions, open_session, resolve_time_index, resolve_view
+from fourdpapers.project import current_project
 
 
 def _select_field(field_arg: str, fields: list[str]) -> str:
@@ -36,28 +32,6 @@ def _select_field(field_arg: str, fields: list[str]) -> str:
     if fields:
         return fields[0]
     return ""
-
-
-def _fields_at_step(sim, idx: int) -> list[str]:
-    """Field names on the mesh at the rendered timestep.
-
-    Not SimulationData.fields, which reads step 0: OpenFOAM cases often carry
-    setup fields (conductivity, fiber, ...) only at time 0 while the solved
-    fields (Vm, ...) live in later time dirs — detecting at step 0 would pick
-    a field that does not exist in the rendered mesh.
-    """
-    mesh = sim.get_mesh(idx)
-    if mesh is None:
-        return []
-    return sorted(set(list(mesh.point_data.keys()) + list(mesh.cell_data.keys())))
-
-
-def _resolve_project_root() -> Path:
-    return Path(
-        os.environ.get("PROJECT_ROOT")
-        or os.environ.get("QUARTO_PROJECT_DIR")
-        or str(_APP_ROOT)
-    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,43 +47,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    project_root = _resolve_project_root()
-
     # Absolute path required: SimulationData's decomposed-case staging
     # symlinks the raw path string, so a relative --case produces dangling
     # symlinks in the temp staging dirs.
     case = Path(args.case).resolve()
-    # _get_simulation shares its cache with the generate_*_figure calls below,
-    # so the case is loaded exactly once.
-    sim = _get_simulation(case)
-    # Same index "mid" resolves to in the generators; the mesh loaded here is
-    # cached inside sim, so the generators reuse it.
-    mid_idx = sim.n_steps // 2
-    fields = _fields_at_step(sim, mid_idx)
+    session = open_session(case)
+    # Fields are read at the step that is rendered, not step 0: solver cases
+    # often carry setup-only fields (conductivity, fibres, …) at time 0 and
+    # the solved fields in later steps.
+    fields = session.field_names_at(resolve_time_index("mid", session.n_steps))
     field = _select_field(args.field, fields)
 
-    output_dir = project_root / "state" / "figures"
+    output_dir = current_project().figures_dir
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    generate_html_figure(
-        src_path=case,
-        field=field,
-        time_spec="mid",
-        output_path=output_dir / f"{args.fig_id}.html",
-        fig_id=args.fig_id,
-        available_fields=fields,
-        decimate=args.decimate,
+    view = resolve_view(
+        case, field=field, fields=fields, time_spec="mid",
+        decimate=args.decimate, label=args.fig_id,
     )
+    generate_html_figure(view, output_dir / f"{args.fig_id}.html", fig_id=args.fig_id)
     if not args.html_only:
-        generate_png_figure(
-            src_path=case,
-            field=field,
-            time_spec="mid",
-            output_path=output_dir / f"{args.fig_id}.png",
-            fig_id=args.fig_id,
-            decimate=args.decimate,
-        )
+        generate_png_figure(view, output_dir / f"{args.fig_id}.png", fig_id=args.fig_id)
 
+    # Released before exit so interpreter shutdown does not trace back through VTK destructors.
+    del view, session
+    close_sessions()
     print(json.dumps({"status": "ok", "field": field, "fields": fields}))
     return 0
 

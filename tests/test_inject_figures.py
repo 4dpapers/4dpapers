@@ -4,7 +4,6 @@ The exported standalone HTML must inline each figure as an iframe `srcdoc`
 (not reference an external sibling file), so it renders when shared on its own.
 """
 
-import importlib
 from pathlib import Path
 
 import pytest
@@ -15,8 +14,9 @@ from fourdpaper import inject_figures
 @pytest.fixture
 def inject(monkeypatch, tmp_path):
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    monkeypatch.delenv("QUARTO_PROJECT_DIR", raising=False)
     monkeypatch.delenv("FOURD_APP_MODE", raising=False)
-    return importlib.reload(inject_figures)
+    return inject_figures
 
 
 def _setup(tmp_path, figure_html: str, doc_html: str) -> Path:

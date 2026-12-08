@@ -1,49 +1,42 @@
+"""Saved per-figure state the renderer consumes: styles, cameras, UI selections."""
 from __future__ import annotations
-import sys
-import json
-from pathlib import Path
-import os
-try:
-    import pyvista as pv
-except ImportError:
-    pass
 
-_here = Path(__file__).resolve()
-_project_root = Path(
-    os.environ.get("QUARTO_PROJECT_DIR")
-    or os.environ.get("PROJECT_ROOT")
-    or str(_here.parent.parent.parent)
-)
+import os
+import sys
+from pathlib import Path
+
+from fourdpapers.figure_state import FigureState
+from fourdpapers.project import Project, current_project
+
+IGNORE_UI_STATE_ENV = "FOURD_IGNORE_UI_STATE"
+
+_STYLE_DEFAULTS = {"background": "white", "axis_color": "black", "cmap": "coolwarm"}
+
 
 def load_styles(path: Path) -> dict:
-    """Load `_4dpaper_styles.yml` or return `{}`."""
+    """Load `_4dpaper_styles.yml`; a missing or unusable file means no styles."""
     if not path.exists():
         return {}
     try:
         import yaml
-        with path.open() as f:
-            data = yaml.safe_load(f)
-        if not isinstance(data, dict):
-            print(f"WARNING: {path} is not a YAML mapping — ignoring styles.", file=sys.stderr)
-            return {}
-        return data
+
+        with path.open() as handle:
+            data = yaml.safe_load(handle)
     except Exception as exc:
         print(f"WARNING: could not load {path}: {exc} — ignoring styles.", file=sys.stderr)
         return {}
+    if not isinstance(data, dict):
+        print(f"WARNING: {path} is not a YAML mapping — ignoring styles.", file=sys.stderr)
+        return {}
+    return data
+
 
 def resolve_style(styles_config: dict, style_name: str, field_name: str) -> dict:
-    """Resolve `background`, `axis_color`, and `cmap` from the style config."""
-    _HARD = {"background": "white", "axis_color": "black", "cmap": "coolwarm"}
+    """Resolve `background`, `axis_color` and `cmap` for one figure."""
+    defaults = (styles_config or {}).get("defaults") or {}
+    styles = (styles_config or {}).get("styles") or {}
 
-    defaults = styles_config.get("defaults", {}) if styles_config else {}
-    styles   = styles_config.get("styles",   {}) if styles_config else {}
-
-    resolved = {
-        "background": defaults.get("background", _HARD["background"]),
-        "axis_color": defaults.get("axis_color", _HARD["axis_color"]),
-        "cmap":       defaults.get("cmap",       _HARD["cmap"]),
-    }
-
+    resolved = {key: defaults.get(key, fallback) for key, fallback in _STYLE_DEFAULTS.items()}
     if style_name:
         if style_name not in styles:
             print(
@@ -51,72 +44,88 @@ def resolve_style(styles_config: dict, style_name: str, field_name: str) -> dict
                 file=sys.stderr,
             )
         else:
-            tmpl = styles[style_name]
-            if "background"  in tmpl: resolved["background"]  = tmpl["background"]
-            if "axis_color"  in tmpl: resolved["axis_color"]  = tmpl["axis_color"]
-            if "cmap"        in tmpl: resolved["cmap"]        = tmpl["cmap"]
-            field_cmaps = tmpl.get("fields", {})
+            template = styles[style_name] or {}
+            for key in _STYLE_DEFAULTS:
+                if key in template:
+                    resolved[key] = template[key]
+            field_cmaps = template.get("fields") or {}
             if field_name and field_name in field_cmaps:
                 resolved["cmap"] = field_cmaps[field_name]
 
+    # The static export has no page behind the figure to show through.
     if resolved["background"] == "transparent":
         resolved["background"] = "white"
-
     return resolved
 
-def _apply_camera_from_dict(pl, fig_id: str, camera_data: dict | None) -> None:
-    """Apply camera data from a dict."""
-    if camera_data is None:
+
+def load_camera(fig_id: str | None, project: Project | None = None) -> dict | None:
+    """The saved camera for a figure, or None (isometric view)."""
+    if not fig_id:
+        return None
+    project = project or current_project()
+    camera = FigureState(project).load_camera(fig_id)
+    if camera is None and project.camera_path(fig_id).exists():
+        print(
+            f"WARNING: {project.camera_path(fig_id)} is not a valid camera — using the isometric view.",
+            file=sys.stderr,
+        )
+    return camera
+
+
+def apply_camera(pl, camera: dict | None) -> None:
+    """Point a plotter's camera at a saved view, or at the isometric default."""
+    if camera is None:
         pl.isometric_view()
         return
-    try:
-        pl.camera.position = camera_data["position"]
-        pl.camera.focal_point = camera_data["focal_point"]
-        pl.camera.up = camera_data["view_up"]
-        if "parallel_scale" in camera_data and camera_data["parallel_scale"] is not None:
-            pl.camera.parallel_scale = float(camera_data["parallel_scale"])
-        is_parallel = camera_data.get("parallel_projection", 0) == 1
-        pl.camera.parallel_projection = is_parallel
-    except (KeyError, ValueError):
-        pl.isometric_view()
+    pl.camera.position = camera["position"]
+    pl.camera.focal_point = camera["focal_point"]
+    pl.camera.up = camera["view_up"]
+    if camera.get("parallel_scale") is not None:
+        pl.camera.parallel_scale = float(camera["parallel_scale"])
+    pl.camera.parallel_projection = camera.get("parallel_projection", 0) == 1
 
-def apply_camera_state(pl, fig_id: str, camera_path: Path | None = None) -> None:
-    """Apply saved camera state to a plotter."""
-    if camera_path is None or not camera_path.exists():
-        pl.isometric_view()
-        return
 
-    try:
-        cam_data = json.loads(camera_path.read_text())
-        pl.camera.position = cam_data["position"]
-        pl.camera.focal_point = cam_data["focal_point"]
-        pl.camera.up = cam_data["view_up"]
+def ui_state_ignored() -> bool:
+    return os.environ.get(IGNORE_UI_STATE_ENV, "").strip().lower() in ("1", "true", "yes")
 
-        if "parallel_scale" in cam_data and cam_data["parallel_scale"] is not None:
-            pl.camera.parallel_scale = float(cam_data["parallel_scale"])
-            print(f"Applied saved camera for {fig_id} (scale={pl.camera.parallel_scale:.4f})")
-        else:
-            print(f"Applied saved camera for {fig_id}")
 
-        is_parallel = cam_data.get("parallel_projection", 0) == 1
-        pl.camera.parallel_projection = is_parallel
+def select_field_and_time(
+    fig_id: str,
+    field: str,
+    time_spec: str,
+    *,
+    origin: str = "",
+    use_saved_field: bool = True,
+    use_saved_time: bool = True,
+    project: Project | None = None,
+) -> tuple[str, str]:
+    """The field and timestep a figure renders with.
 
-    except (json.JSONDecodeError, KeyError, ValueError) as exc:
-        print(f"Warning: could not apply camera for {fig_id}: {exc}. Falling back to isometric.")
-        pl.isometric_view()
+    A selection saved from the browser (`state/field_<id>.json`) wins over the
+    shortcode attributes: that is how a field chosen in the live figure
+    reaches the PDF. Each override is announced on stderr, and
+    `FOURD_IGNORE_UI_STATE=1` turns the saved selections off.
+    """
+    if ui_state_ignored():
+        return field, time_spec
+    project = project or current_project()
+    saved = FigureState(project).load_field(fig_id)
 
-def _load_saved_field_state(fig_id: str, field: str, time_spec: str) -> tuple[str, str]:
-    """Return the saved field/time selection for one figure when present."""
-    field_state_path = _project_root / "state" / f"field_{fig_id}.json"
-    next_field = field
-    next_time = time_spec
-    if field_state_path.exists():
-        try:
-            state_data = json.loads(field_state_path.read_text())
-            if "field" in state_data:
-                next_field = state_data["field"]
-            if "time" in state_data:
-                next_time = state_data["time"]
-        except Exception:
-            pass
+    changes = []
+    next_field, next_time = field, time_spec
+    if use_saved_field and "field" in saved and saved["field"] != field:
+        next_field = saved["field"]
+        changes.append(f'field="{field}" → "{next_field}"')
+    if use_saved_time and "time" in saved and saved["time"] != str(time_spec):
+        next_time = saved["time"]
+        changes.append(f'time="{time_spec}" → "{next_time}"')
+    if changes:
+        where = f" ({origin})" if origin else ""
+        state_file = project.field_path(fig_id)
+        print(
+            f"WARNING: figure '{fig_id}'{where}: the selection saved from the browser overrides "
+            f"the shortcode: {', '.join(changes)}. Delete {state_file} or set "
+            f"{IGNORE_UI_STATE_ENV}=1 to render the shortcode values.",
+            file=sys.stderr,
+        )
     return next_field, next_time

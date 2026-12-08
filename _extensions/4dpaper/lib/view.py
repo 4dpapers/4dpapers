@@ -1,0 +1,477 @@
+"""What a figure shows: the timestep on screen and the colour range.
+
+Every renderer (interactive HTML, static PNG/PDF, video, panel cells,
+multi-source scenes) takes both from `resolve_view` / `resolve_multi_view`,
+so the outputs of one figure cannot disagree about either.
+"""
+from __future__ import annotations
+
+import sys
+from collections import OrderedDict
+from dataclasses import dataclass, field as dataclass_field
+from pathlib import Path
+
+import numpy as np
+
+from fourdpapers.project import current_project
+
+from .mesh import SURFACE_POINT_IDS, decimate_surface, parse_decimate_spec, prepare_surface
+
+_MAX_OPEN_SESSIONS = 4
+_MAX_CACHED_SURFACES = 8
+_MAX_CACHED_REFERENCES = 4
+
+# Frame caps for the timeline embedded in an interactive figure, by the number
+# of values per frame. Very large inline payloads can fail a cold render
+# before Quarto reaches the document.
+_FRAME_BUDGETS = ((120_000, 5), (80_000, 8), (40_000, 12), (0, 20))
+
+
+def resolve_time_index(time_spec, n_steps: int) -> int:
+    """The step a `time` attribute selects: first | mid | last | <index>."""
+    if n_steps <= 0:
+        return 0
+    spec = str(time_spec if time_spec is not None else "").strip().lower()
+    if spec == "first":
+        return 0
+    if spec == "last":
+        return n_steps - 1
+    try:
+        return max(0, min(int(spec), n_steps - 1))
+    except ValueError:
+        return n_steps // 2
+
+
+def as_point_scalar(array) -> np.ndarray:
+    """One float32 value per point; vector fields are reduced to their magnitude."""
+    arr = np.asarray(array)
+    if arr.ndim > 1:
+        arr = arr.reshape(arr.shape[0], -1)
+        arr = arr[:, 0] if arr.shape[1] == 1 else np.linalg.norm(arr.astype(np.float64), axis=1)
+    return np.ascontiguousarray(arr, dtype=np.float32)
+
+
+def finite_range(values) -> tuple[float, float] | None:
+    """(min, max) over the finite entries, or None when there are none."""
+    arr = np.asarray(values)
+    finite = arr[np.isfinite(arr)]
+    if finite.size == 0:
+        return None
+    return float(finite.min()), float(finite.max())
+
+
+class PointFields:
+    """Per-point scalar values of one surface, as every renderer displays them.
+
+    Cell data is averaged onto points (vtk.js colours by point data), at most
+    once per surface.
+    """
+
+    def __init__(self, surface) -> None:
+        self.surface = surface
+        self._from_cells = None
+        self._values: dict[str, np.ndarray | None] = {}
+
+    def has(self, field: str) -> bool:
+        return bool(field) and (field in self.surface.point_data or field in self.surface.cell_data)
+
+    def get(self, field: str) -> np.ndarray | None:
+        if not self.has(field):
+            return None
+        if field not in self._values:
+            if field in self.surface.point_data:
+                raw = self.surface.point_data[field]
+            else:
+                if self._from_cells is None:
+                    self._from_cells = self.surface.cell_data_to_point_data(pass_cell_data=False)
+                raw = self._from_cells.point_data[field]
+            self._values[field] = as_point_scalar(raw)
+        return self._values[field]
+
+
+def values_on_reference(reference, fields: PointFields, field: str) -> np.ndarray | None:
+    """`field` of a timestep surface, at the points of the displayed `reference` surface."""
+    values = fields.get(field)
+    if values is None:
+        return None
+    if SURFACE_POINT_IDS in reference.point_data:
+        ids = np.asarray(reference.point_data[SURFACE_POINT_IDS]).astype(np.int64)
+        if ids.size and ids.max() < values.size:
+            return values[ids]
+    if values.size == reference.n_points:
+        return values
+    # The mesh changed topology between timesteps: each reference point takes
+    # the value of the nearest point of this step's surface.
+    import pyvista as pv
+
+    cloud = pv.PolyData(np.asarray(fields.surface.points))
+    cloud.point_data["v"] = values
+    probe = pv.PolyData(np.asarray(reference.points))
+    nearest = probe.interpolate(cloud, n_points=1, strategy="closest_point", sharpness=1.0)
+    return as_point_scalar(nearest.point_data["v"])
+
+
+class _LRU:
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = maxsize
+        self._items: OrderedDict = OrderedDict()
+
+    def get(self, key, build):
+        if key in self._items:
+            self._items.move_to_end(key)
+            return self._items[key]
+        value = build()
+        self._items[key] = value
+        while len(self._items) > self._maxsize:
+            self._items.popitem(last=False)
+        return value
+
+    def clear(self) -> None:
+        self._items.clear()
+
+
+class Session:
+    """One loaded data source plus what has been derived from it.
+
+    Derived surfaces are keyed by timestep index inside the session that owns
+    the data, never by object identity, and are bounded.
+    """
+
+    def __init__(self, src_path: Path) -> None:
+        from scripts.data_loader import SimulationData
+
+        self.src = Path(src_path)
+        self.sim = SimulationData(str(src_path)).load()
+        self._surfaces = _LRU(_MAX_CACHED_SURFACES)
+        self._references = _LRU(_MAX_CACHED_REFERENCES)
+        self._ranges: dict[tuple[int, str], tuple[float, float] | None] = {}
+
+    @property
+    def n_steps(self) -> int:
+        return int(self.sim.n_steps)
+
+    @property
+    def time_steps(self) -> list[float]:
+        return list(self.sim.time_steps)
+
+    def time_label(self, step: int) -> str:
+        times = self.time_steps
+        return f"{times[step]:.4g}" if step < len(times) else str(step)
+
+    def nearest_step(self, time_value: float) -> int:
+        times = self.time_steps
+        if not times:
+            return 0
+        return min(range(len(times)), key=lambda i: abs(times[i] - time_value))
+
+    def fields_at(self, step: int) -> PointFields | None:
+        """The renderable surface of one timestep, or None if the reader has no mesh there."""
+
+        def build():
+            mesh = self.sim.get_mesh(step)
+            return None if mesh is None else PointFields(prepare_surface(mesh))
+
+        return self._surfaces.get(step, build)
+
+    def field_names_at(self, step: int) -> list[str]:
+        fields = self.fields_at(step)
+        if fields is None:
+            return []
+        return sorted(set(fields.surface.point_data.keys()) | set(fields.surface.cell_data.keys()))
+
+    def field_range(self, step: int, field: str) -> tuple[float, float] | None:
+        key = (step, field)
+        if key not in self._ranges:
+            fields = self.fields_at(step)
+            values = fields.get(field) if fields is not None else None
+            self._ranges[key] = None if values is None else finite_range(values)
+        return self._ranges[key]
+
+    def reference(self, step: int, decimate: str, label: str = ""):
+        """The surface actually displayed for `step`: decimated per the shortcode setting."""
+        mode, ratio = parse_decimate_spec(decimate)
+
+        def build():
+            fields = self.fields_at(step)
+            if fields is None:
+                return None
+            return decimate_surface(
+                fields.surface,
+                decimate,
+                label=label,
+                cache_dir=current_project().cache_dir / "decimation",
+            )
+
+        return self._references.get((step, mode, ratio), build)
+
+
+_sessions = _LRU(_MAX_OPEN_SESSIONS)
+
+
+def open_session(src_path: Path) -> Session:
+    """The session for a data source, reused within the process while the file is unchanged."""
+    path = Path(src_path).resolve()
+    try:
+        stamp = path.stat().st_mtime_ns
+    except OSError:
+        stamp = None
+    return _sessions.get((str(path), stamp), lambda: Session(path))
+
+
+def close_sessions() -> None:
+    _sessions.clear()
+
+
+def _frame_budget(values_per_frame: int) -> int:
+    for threshold, frames in _FRAME_BUDGETS:
+        if values_per_frame >= threshold:
+            return frames
+    return _FRAME_BUDGETS[-1][1]
+
+
+def cap_frames(steps: list[int], values_per_frame: int) -> list[int]:
+    """Thin `steps` evenly to the frame budget, keeping the first and last."""
+    max_frames = _frame_budget(values_per_frame)
+    if len(steps) <= max_frames:
+        return list(steps)
+    last = len(steps) - 1
+    picks = [steps[round(i * last / (max_frames - 1))] for i in range(max_frames)]
+    return list(dict.fromkeys(picks))
+
+
+def timeline_steps(
+    session: Session,
+    fields: tuple[str, ...],
+    stride: int,
+    shown_step: int,
+    values_per_frame: int | None,
+) -> tuple[int, ...]:
+    """The steps a figure can move through.
+
+    Every `stride`-th step, the final step, and always `shown_step`: the step
+    a figure opens on must be one it can display. Steps missing a requested
+    field are left out (solvers often write setup-only fields at step 0).
+    `values_per_frame=None` disables the frame budget.
+    """
+    n = session.n_steps
+    if n <= 1:
+        return ()
+    stride = max(1, int(stride))
+    candidates = list(range(0, n, stride))
+    if candidates[-1] != n - 1:
+        candidates.append(n - 1)
+
+    wanted = [f for f in fields if f]
+    if wanted:
+        complete = []
+        for step in candidates:
+            at_step = session.fields_at(step)
+            if at_step is not None and all(at_step.has(f) for f in wanted):
+                complete.append(step)
+        candidates = complete or candidates
+
+    if values_per_frame is not None:
+        candidates = cap_frames(candidates, values_per_frame)
+    return tuple(sorted(set(candidates) | {shown_step}))
+
+
+@dataclass(frozen=True, eq=False)
+class FigureView:
+    """The resolved content of one figure source."""
+
+    session: Session
+    field: str
+    fields: tuple[str, ...]
+    step: int
+    steps: tuple[int, ...]
+    ranges: dict[str, tuple[float, float]]
+    reference: object = dataclass_field(repr=False)
+
+    @property
+    def frame(self) -> int:
+        """Index of the shown step within the timeline (0 without one)."""
+        return self.steps.index(self.step) if self.steps else 0
+
+    @property
+    def has_timeline(self) -> bool:
+        """True when there is more than one step and a field to animate through them."""
+        return len(self.steps) > 1 and bool(self.ranges)
+
+    def clim(self, field: str | None = None) -> list[float] | None:
+        rng = self.ranges.get(self.field if field is None else field)
+        return None if rng is None else [rng[0], rng[1]]
+
+    def values(self, field: str | None = None, step: int | None = None) -> np.ndarray | None:
+        """Per-point values on the displayed surface; None when the field is absent."""
+        if self.reference is None:
+            return None
+        at_step = self.session.fields_at(self.step if step is None else step)
+        if at_step is None:
+            return None
+        return values_on_reference(self.reference, at_step, self.field if field is None else field)
+
+    def describe(self) -> dict:
+        """A JSON-serialisable summary (written next to the figure)."""
+        return {
+            "source": str(self.session.src),
+            "field": self.field,
+            "fields": list(self.fields),
+            "step": self.step,
+            "time": self.session.time_label(self.step),
+            "steps": list(self.steps),
+            "ranges": {name: list(rng) for name, rng in self.ranges.items()},
+        }
+
+
+def _values_per_frame(reference) -> int:
+    if reference is None:
+        return 0
+    return max(int(reference.n_points), int(reference.n_cells))
+
+
+def _resolve(
+    session: Session,
+    *,
+    field: str,
+    fields: tuple[str, ...],
+    step: int,
+    stride: int,
+    decimate: str,
+    label: str,
+    frame_budget: bool,
+    extra_values_per_frame: int = 0,
+    steps: tuple[int, ...] | None = None,
+) -> FigureView:
+    reference = session.reference(step, decimate, label)
+    if reference is None:
+        raise RuntimeError(f"no mesh at step {step} in {session.src}")
+
+    switchable = tuple(dict.fromkeys(f for f in ((field,) + tuple(fields)) if f))
+    if steps is None:
+        budget = _values_per_frame(reference) + extra_values_per_frame if frame_budget else None
+        steps = timeline_steps(session, switchable, stride, step, budget)
+
+    ranges: dict[str, tuple[float, float]] = {}
+    for name in switchable:
+        lo, hi = float("inf"), float("-inf")
+        for at in (steps or (step,)):
+            rng = session.field_range(at, name)
+            if rng is not None:
+                lo, hi = min(lo, rng[0]), max(hi, rng[1])
+        if lo <= hi:
+            ranges[name] = (lo, hi)
+
+    at_shown = session.fields_at(step)
+    if field and (at_shown is None or not at_shown.has(field)):
+        print(
+            f"WARNING: {label}: field '{field}' is not in {session.src.name} at step {step} "
+            f"(available: {', '.join(session.field_names_at(step)) or 'none'}) — rendering geometry only.",
+            file=sys.stderr,
+        )
+    return FigureView(
+        session=session, field=field, fields=switchable, step=step,
+        steps=tuple(steps), ranges=ranges, reference=reference,
+    )
+
+
+def resolve_view(
+    src_path: Path,
+    *,
+    field: str = "",
+    fields: tuple[str, ...] | list[str] = (),
+    time_spec: str = "mid",
+    stride: int = 1,
+    decimate: str = "auto",
+    label: str = "figure",
+    frame_budget: bool = True,
+) -> FigureView:
+    """Resolve what a single-source figure shows.
+
+    The colour range of each field spans every step of the figure's timeline,
+    so colours mean the same thing at every frame and in the static export.
+    NaNs are ignored and vector fields are measured by magnitude.
+    """
+    session = open_session(src_path)
+    if session.n_steps == 0:
+        raise RuntimeError(
+            f"{src_path} has no timesteps (for a solver case: has it been run, and do the time "
+            "directories exist?)"
+        )
+    step = resolve_time_index(time_spec, session.n_steps)
+    return _resolve(
+        session, field=field, fields=tuple(fields), step=step, stride=stride,
+        decimate=decimate, label=label, frame_budget=frame_budget,
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class MultiView:
+    """A scene of several sources: the first drives time, the rest follow it."""
+
+    primary: FigureView
+    overlays: tuple[FigureView | None, ...]
+    # For each overlay, its own step at every step of the primary timeline.
+    overlay_steps: tuple[tuple[int, ...], ...]
+
+    def describe(self) -> dict:
+        summary = self.primary.describe()
+        summary["overlays"] = [None if o is None else o.describe() for o in self.overlays]
+        return summary
+
+
+def resolve_multi_view(
+    sources: list[dict],
+    *,
+    time_spec: str = "mid",
+    stride: int = 1,
+    label: str = "figure",
+) -> MultiView:
+    """Resolve a multi-source scene. `sources` are dicts with src, field, fields, decimate."""
+    if not sources:
+        raise ValueError("a multi-source figure needs at least one source")
+    sessions = [open_session(s["src"]) for s in sources]
+    first = sessions[0]
+    if first.n_steps == 0:
+        raise RuntimeError(f"{sources[0]['src']} has no timesteps")
+    step = resolve_time_index(time_spec, first.n_steps)
+    shown_time = first.time_steps[step] if step < len(first.time_steps) else 0.0
+
+    overlay_shown = []
+    overlay_refs = []
+    for source, session in zip(sources[1:], sessions[1:]):
+        if session.n_steps == 0:
+            raise RuntimeError(f"{source['src']} has no timesteps")
+        at = session.nearest_step(shown_time)
+        overlay_shown.append(at)
+        overlay_refs.append(session.reference(at, source.get("decimate", "auto"), label))
+
+    primary = _resolve(
+        first,
+        field=sources[0].get("field", ""),
+        fields=tuple(sources[0].get("fields") or ()),
+        step=step, stride=stride,
+        decimate=sources[0].get("decimate", "auto"),
+        label=label, frame_budget=True,
+        extra_values_per_frame=sum(_values_per_frame(ref) for ref in overlay_refs),
+    )
+
+    overlays: list[FigureView | None] = []
+    overlay_steps: list[tuple[int, ...]] = []
+    primary_times = first.time_steps
+    for source, session, at, ref in zip(sources[1:], sessions[1:], overlay_shown, overlay_refs):
+        if ref is None:
+            print(f"WARNING: {label}: {source['src']} has no mesh at step {at} — source skipped.", file=sys.stderr)
+            overlays.append(None)
+            overlay_steps.append(())
+            continue
+        following = tuple(
+            session.nearest_step(primary_times[s] if s < len(primary_times) else 0.0)
+            for s in primary.steps
+        )
+        overlays.append(_resolve(
+            session, field=source.get("field", ""), fields=(), step=at, stride=1,
+            decimate=source.get("decimate", "auto"), label=label, frame_budget=False,
+            steps=tuple(sorted(set(following) | {at})),
+        ))
+        overlay_steps.append(following)
+    return MultiView(primary=primary, overlays=tuple(overlays), overlay_steps=tuple(overlay_steps))

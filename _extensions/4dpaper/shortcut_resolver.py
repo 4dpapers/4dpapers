@@ -150,15 +150,3 @@ class ShortcutResolver:
             Dict mapping shortcut name → description
         """
         return dict(self.descriptions)
-
-    def get_shortcut(self, name: str) -> Path | None:
-        """
-        Get the resolved path for a shortcut by name.
-
-        Args:
-            name: Shortcut name (without @ prefix)
-
-        Returns:
-            Resolved absolute Path, or None if not found
-        """
-        return self.shortcuts.get(name)

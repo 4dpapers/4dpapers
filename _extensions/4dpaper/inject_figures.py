@@ -6,19 +6,10 @@ import html
 import os
 import re
 import sys
-from pathlib import Path
 
-_here = Path(__file__).resolve()
-_project_root = Path(
-    os.environ.get("QUARTO_PROJECT_DIR")
-    or os.environ.get("PROJECT_ROOT")
-    or str(Path.cwd())
-)
+from fourdpapers.project import current_project
 
 INJECT_PATTERN = re.compile(r'data-fourd-inject="([^"]+)"')
-
-def _output_dir() -> Path:
-    return _project_root / "_output"
 
 
 def main() -> int:
@@ -26,7 +17,8 @@ def main() -> int:
     if os.environ.get("FOURD_APP_MODE") == "1":
         return 0
 
-    output_dir = _output_dir()
+    project = current_project()
+    output_dir = project.output_dir
     if not output_dir.exists():
         print(f"No output directory at {output_dir} — skipping figure injection.", file=sys.stderr)
         return 0
@@ -47,7 +39,7 @@ def main() -> int:
             
             def repl(m: re.Match) -> str:
                 fig_path_rel = m.group(1)
-                fig_path_abs = _project_root / fig_path_rel
+                fig_path_abs = project.resolve(fig_path_rel)
 
                 if not fig_path_abs.exists():
                     print(f"  Warning: Figure not found at {fig_path_abs}", file=sys.stderr)

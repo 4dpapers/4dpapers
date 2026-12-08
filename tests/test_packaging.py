@@ -298,22 +298,20 @@ def test_hook_guards_against_a_foreign_fourdpaper_install(tmp_path):
     decoy_lib = decoy_root / "fourdpaper" / "lib"
     decoy_lib.mkdir(parents=True)
     (decoy_lib / "__init__.py").write_text("")
-    # Only needs to satisfy the names imported before the guard runs.
-    (decoy_lib / "config.py").write_text(
-        "_project_root = None\n"
-        "_app_root = None\n"
-        "class ShortcutResolver:\n"
-        "    pass\n"
-        "_shortcut_resolver = None\n"
-        "_shortcuts_yml_path = None\n"
-    )
-
     hook_path = _REPO_ROOT / "_extensions" / "4dpaper" / "4dpaper.py"
-    env = {**os.environ, "PYTHONPATH": str(decoy_root)}
+    # Should the guard ever fail to fire, the hook must find an empty project,
+    # not this repository.
+    env = {**os.environ, "PYTHONPATH": str(decoy_root), "QUARTO_PROJECT_DIR": str(tmp_path)}
     out = subprocess.run(
         [sys.executable, str(hook_path)],
-        capture_output=True, text=True, cwd=str(_REPO_ROOT), env=env,
+        capture_output=True, text=True, cwd=str(tmp_path), env=env,
     )
     assert out.returncode == 1, (out.stdout, out.stderr)
     assert "different copy of the code" in out.stderr
     assert str(decoy_lib.resolve()) in out.stderr
+
+
+def test_committed_example_case_loads(niederer_sim):
+    from tests.fixtures.niederer import EXPECTED_FIELDS, EXPECTED_STEPS
+    assert niederer_sim.n_steps == EXPECTED_STEPS
+    assert EXPECTED_FIELDS.issubset(set(niederer_sim.fields))
