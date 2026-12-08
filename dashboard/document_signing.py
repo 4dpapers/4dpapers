@@ -1,4 +1,18 @@
-"""Cryptographic signing helpers for 4Dpapers HTML documents."""
+"""Signing and verification of 4Dpapers HTML documents.
+
+A signed document ends with one HTML comment, the signature block:
+
+    <!-- 4DPAPERS_SIGNATURE_V2 {"version":2,"alg":"Ed25519","kid":…,"created_at":…,
+                                "public_key_sha256":…,"signature":…} -->
+
+The signature covers the document text before the block and every other field
+of the block. Verification accepts a block only if it is byte for byte what
+this module would have written for those values, so nothing can be smuggled
+into the comment (a browser ends a comment at the first ``-->``).
+
+Version 1 blocks, written by releases up to 0.1.4, signed the document text
+only. They still verify, but their key id and date are reported as unverified.
+"""
 from __future__ import annotations
 
 import base64
@@ -13,14 +27,22 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-SIGNATURE_MARKER = "4DPAPERS_SIGNATURE_V1"
-_COMMENT_RE = re.compile(
-    rf"<!--\s*{SIGNATURE_MARKER}\s+(?P<payload>\{{.*?\}})\s*-->",
-    re.DOTALL,
-)
-_TAIL_RE = re.compile(
-    rf"(?s)^(?P<unsigned>.*)<!--\s*{SIGNATURE_MARKER}\s+(?P<payload>\{{.*?\}})\s*-->\s*$"
-)
+SIGNATURE_MARKER = "4DPAPERS_SIGNATURE_V2"
+_MARKERS = {1: "4DPAPERS_SIGNATURE_V1", 2: SIGNATURE_MARKER}
+_ANY_MARKER = r"4DPAPERS_SIGNATURE_V[12]"
+# Lenient: finds a block wherever it is, to count them and to strip one before re-signing.
+_COMMENT_RE = re.compile(rf"<!--\s*{_ANY_MARKER}\s+(?P<payload>\{{.*?\}})\s*-->", re.DOTALL)
+_STRIP_TAIL_RE = re.compile(rf"(?s)^(?P<unsigned>.*)<!--\s*{_ANY_MARKER}\s+\{{.*?\}}\s*-->\s*$")
+# Strict: the block as `_block` writes it, and nothing after it.
+_TAIL_RE = re.compile(rf"(?s)^(?P<unsigned>.*)<!-- (?P<marker>{_ANY_MARKER}) (?P<payload>\{{[^<>]*\}}) -->$")
+
+_FIELDS = ("version", "alg", "kid", "created_at", "public_key_sha256", "signature")
+_FIELD_FORMATS = {
+    "kid": re.compile(r"[A-Za-z0-9._-]{1,128}"),
+    "created_at": re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"),
+    "public_key_sha256": re.compile(r"[0-9a-f]{64}"),
+    "signature": re.compile(r"[A-Za-z0-9+/]{86}=="),
+}
 
 ENV_PRIVATE_KEY_PATH = "FOURD_SIGNING_PRIVATE_KEY_PATH"
 ENV_PUBLIC_KEY_PATH = "FOURD_SIGNING_PUBLIC_KEY_PATH"
@@ -109,30 +131,69 @@ def strip_signature_block(html: str) -> str:
         return html
     if len(matches) > 1:
         raise ValueError("duplicate signature markers found")
-    tail = _TAIL_RE.fullmatch(html)
+    tail = _STRIP_TAIL_RE.fullmatch(html)
     if tail is None:
         raise ValueError("signature marker must appear exactly once at end of document")
     return tail.group("unsigned")
 
 
+def _canonical(payload: dict) -> str:
+    return json.dumps({name: payload[name] for name in _FIELDS if name in payload}, separators=(",", ":"))
+
+
+def _block(payload: dict) -> str:
+    return f"<!-- {_MARKERS[payload['version']]} {_canonical(payload)} -->"
+
+
+def _signed_message(signed_region: str, payload: dict) -> bytes:
+    """The bytes a signature covers."""
+    region = signed_region.encode("utf-8")
+    if payload["version"] == 1:
+        return region
+    claims = {name: value for name, value in payload.items() if name != "signature"}
+    return f"{SIGNATURE_MARKER}\n{_canonical(claims)}\n".encode() + region
+
+
+def _parse_block(marker: str, raw_payload: str) -> dict:
+    """The fields of a signature block; ValueError unless it is in canonical form."""
+    try:
+        payload = json.loads(raw_payload)
+    except json.JSONDecodeError:
+        raise ValueError("signature payload is not valid JSON") from None
+    if not isinstance(payload, dict) or tuple(payload) != _FIELDS:
+        raise ValueError("signature payload has unexpected fields")
+    if payload["version"] not in _MARKERS or _MARKERS[payload["version"]] != marker:
+        raise ValueError("signature version does not match its marker")
+    if payload["alg"] != "Ed25519":
+        raise ValueError("unsupported signature algorithm")
+    for name, pattern in _FIELD_FORMATS.items():
+        value = payload[name]
+        if not isinstance(value, str) or pattern.fullmatch(value) is None:
+            raise ValueError(f"signature payload has a malformed {name}")
+    if _canonical(payload) != raw_payload:
+        raise ValueError("signature payload is not in canonical form")
+    return payload
+
+
 def sign_html(unsigned_html: str, private_key_path: Path, key_id: str | None = None) -> str:
-    """Append a signature marker comment to an HTML document."""
+    """Append a signature block to an HTML document, replacing an existing one."""
     cleaned = strip_signature_block(unsigned_html)
+    kid = key_id or os.getenv(ENV_KEY_ID, "default")
+    if _FIELD_FORMATS["kid"].fullmatch(kid) is None:
+        raise ValueError(f"signing key id {kid!r} may only contain letters, digits, '.', '_' and '-'")
     private_key = _load_private_key(private_key_path)
-    public_key = private_key.public_key()
     separator = "" if cleaned.endswith(("\n", "\r")) else "\n"
     signed_region = f"{cleaned}{separator}"
-    signature = private_key.sign(signed_region.encode("utf-8"))
     payload = {
-        "version": 1,
+        "version": 2,
         "alg": "Ed25519",
-        "kid": key_id or os.getenv(ENV_KEY_ID, "default"),
+        "kid": kid,
         "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-        "public_key_sha256": _public_key_sha256(public_key),
-        "signature": base64.b64encode(signature).decode("ascii"),
+        "public_key_sha256": _public_key_sha256(private_key.public_key()),
     }
-    comment = f"<!-- {SIGNATURE_MARKER} {json.dumps(payload, separators=(',', ':'))} -->"
-    return f"{signed_region}{comment}"
+    signature = private_key.sign(_signed_message(signed_region, payload))
+    payload["signature"] = base64.b64encode(signature).decode("ascii")
+    return f"{signed_region}{_block(payload)}"
 
 
 def sign_html_file(file_path: Path, private_key_path: Path, key_id: str | None = None) -> None:
@@ -167,35 +228,31 @@ def verify_signed_html(
 
         tail = _TAIL_RE.fullmatch(full_html)
         if tail is None:
-            return VerificationResult(False, True, "signature marker must appear at end of document")
+            return VerificationResult(
+                False, True, "signature block must be the last thing in the document, in canonical form"
+            )
 
         unsigned = tail.group("unsigned")
-        payload = json.loads(tail.group("payload"))
-        signature_b64 = payload.get("signature")
-        if not isinstance(signature_b64, str) or not signature_b64:
-            return VerificationResult(False, True, "signature payload missing signature")
-        if payload.get("alg") != "Ed25519":
-            return VerificationResult(False, True, "unsupported signature algorithm")
-
-        signature = base64.b64decode(signature_b64, validate=True)
+        payload = _parse_block(tail.group("marker"), tail.group("payload"))
+        signature = base64.b64decode(payload["signature"], validate=True)
         public_key = _resolve_public_key(public_key_path)
-        expected_fp = payload.get("public_key_sha256")
-        actual_fp = _public_key_sha256(public_key)
-        if expected_fp and expected_fp != actual_fp:
-            return VerificationResult(False, True, "signature key fingerprint mismatch", metadata=payload)
+        if payload["public_key_sha256"] != _public_key_sha256(public_key):
+            return VerificationResult(False, True, "signature key fingerprint mismatch")
 
-        public_key.verify(signature, unsigned.encode("utf-8"))
+        public_key.verify(signature, _signed_message(unsigned, payload))
+        metadata = {name: payload[name] for name in _FIELDS if name != "signature"}
+        if payload["version"] == 1:
+            # Version 1 signed the document text only: these two are claims.
+            metadata["unverified"] = {name: metadata.pop(name) for name in ("kid", "created_at")}
         return VerificationResult(
             True,
             True,
             "signature valid",
-            metadata=payload,
+            metadata=metadata,
             unsigned_sha256=_unsigned_sha256(unsigned),
         )
     except FileNotFoundError as exc:
         return VerificationResult(False, True, str(exc))
-    except json.JSONDecodeError:
-        return VerificationResult(False, True, "signature payload is not valid JSON")
     except ValueError as exc:
         return VerificationResult(False, True, str(exc))
     except Exception:
