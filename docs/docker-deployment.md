@@ -131,7 +131,7 @@ and explained in [`.env.example`](../.env.example).
 
 | Symptom | Check |
 |---|---|
-| Container exits at once | `docker compose logs 4dpapers`: "REFUSING TO START" means no API key on a non-loopback setup |
+| Container keeps restarting | `docker compose logs 4dpapers`: "REFUSING TO START" means no API key on a setup other machines can reach |
 | Browser shows "Host not allowed" | the hostname you use is not `localhost` or an IP: add it to `FOURD_ALLOWED_HOSTS` |
 | Compile fails with "No such kernel" | the image predates the Jupyter kernel fix: rebuild it |
 | Files written by the app are owned by root | set `FOURD_DROP_PRIVILEGES=1` and `FOURD_CHOWN_WORKSPACE=1` |

@@ -1,5 +1,9 @@
 # Wave 1 handoff: state, review guide, and what wave 2 still owes
 
+> **Superseded on 2026-12-08.** Wave 1 was reviewed (`wave1-review.md`) and
+> wave 2 was carried out (`wave2-report.md`). This file is kept as the record
+> of wave 1; its sections 7 and 8 no longer describe the branch.
+
 Written 2026-12-08 for two readers: the independent reviewer of wave 1, and the
 session that starts wave 2 afterwards. It records what the agents reported and
 what was independently re-checked. Where a claim was not re-checked, it says so.
