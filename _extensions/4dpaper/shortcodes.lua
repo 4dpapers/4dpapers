@@ -337,12 +337,14 @@ local function print_figure(id, caption, cells, cols)
   end
 
   if pandoc.utils.stringify(pandoc.Inlines(caption)) == "" and quarto.doc.isFormat("latex") then
-    -- pandoc writes \caption{} for an empty caption, and LaTeX prints that as
-    -- a lone "Figure N". A figure with nothing to say floats unnumbered.
+    -- No caption: no float. pandoc would write \caption{}, which LaTeX prints
+    -- as a lone "Figure N"; and a float of our own cannot sit inside the
+    -- float of a Quarto figure div, where papers put the caption (with maths)
+    -- around the shortcode.
     return pandoc.Blocks({
-      pandoc.RawBlock("latex", "\\begin{figure}\n\\centering"),
+      pandoc.RawBlock("latex", "\\begin{center}"),
       pandoc.Plain(inlines),
-      pandoc.RawBlock("latex", "\\end{figure}"),
+      pandoc.RawBlock("latex", "\\end{center}"),
     })
   end
   return pandoc.Blocks({

@@ -41,14 +41,15 @@ jobs:
         # Mesa and Xvfb: PyVista/VTK render through OpenGL and the runner has
         # no GPU or display. Lua: tests/test_extension.py runs the filter's own
         # helpers. TeX: the PDF tests build through lualatex, as the image does;
-        # without it they skip.
+        # without it they skip. poppler-utils: PDF tests read the text back.
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libgl1 libglx-mesa0 libgl1-mesa-dri libglu1-mesa libosmesa6 \
             libxrender1 libxext6 xvfb lua5.4 \
             latexmk lmodern texlive-fonts-recommended texlive-latex-base \
-            texlive-latex-extra texlive-latex-recommended texlive-luatex
+            texlive-latex-extra texlive-latex-recommended texlive-luatex \
+            poppler-utils
 
       - name: Install Quarto
         # Pinned to the version the image installs (Dockerfile: QUARTO_VERSION);

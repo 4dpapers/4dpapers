@@ -70,6 +70,9 @@ open: `docs/refactor/wave1-handoff.md`, `docs/refactor/wave1-review.md`.
 - Decomposed OpenFOAM point values were wrong along processor boundaries.
 - A `4d-panel` without `camera="sync"` crashed the filter; `4d-graph` frames
   were 29px tall; a captionless figure printed a lone "Figure N" in the PDF.
+  A figure with no caption of its own is now centred in the PDF without
+  floating, so it can sit inside a Quarto figure div that carries the caption
+  (`::: {#fig-x}`); give the caption on the shortcode or on the div, not both.
 - Closing an editor tab could save the wrong file; error text was inserted as
   HTML; several upload and export requests answered 500.
 - The image could not compile a paper that declares `jupyter: python3`.

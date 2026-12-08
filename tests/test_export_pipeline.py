@@ -8,6 +8,7 @@ figure renderer.
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -181,6 +182,42 @@ def test_templated_export_is_signed_last_and_verifies(bare_project, tmp_path, mo
 
 
 # Findings of the wave 1 review
+
+
+_GRAPH = _REPO / "examples" / "niederer" / "data" / "plots" / "niederer_signal.json"
+
+
+@needs_latex
+@pytest.mark.parametrize("shortcode", [
+    '{{< 4d-graph-panel id="pair" layout="2x1" id1="ga" src1="data/a.json" cap1="a) first"'
+    ' id2="gb" src2="data/b.json" cap2="b) second" >}}',
+    '{{< 4d-graph id="single" src="data/a.json" >}}',
+])
+def test_a_figure_inside_a_quarto_figure_div_renders_to_pdf(extension_project, shortcode):
+    """Papers give a panel its caption (with maths) on a Quarto figure div
+    around the shortcode. An uncaptioned panel was emitted as a float of its
+    own, nested in the div's float: LaTeX stopped with 'Not in outer par mode'."""
+    root = extension_project.root
+    (root / "data").mkdir()
+    shutil.copy(_GRAPH, root / "data" / "a.json")
+    shutil.copy(_GRAPH, root / "data" / "b.json")
+    (root / "main.qmd").write_text(
+        "---\ntitle: Div\n---\n\n"
+        '::: {#fig-pair fig-pos="!htbp"}\n'
+        f"{shortcode}\n\n"
+        "Caption with maths, $t=0.1$ and $R/h$.\n"
+        ":::\n\n"
+        "See @fig-pair.\n",
+        encoding="utf-8",
+    )
+    log: list[str] = []
+    result = publish(extension_project, None, "pdf", None, log)
+    validate_pdf(result.path)
+    if shutil.which("pdftotext"):  # poppler-utils; installed in CI
+        text = subprocess.run(["pdftotext", str(result.path), "-"], capture_output=True, text=True).stdout
+        # One numbered figure, captioned by the div.
+        assert "Figure 1: Caption with maths" in text and "Figure 2" not in text
+
 
 
 def test_a_paper_with_a_python_cell_renders(bare_project):
