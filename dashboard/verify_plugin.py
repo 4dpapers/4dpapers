@@ -11,9 +11,7 @@ class VerifyDocumentHandler(ApiHandler):
     body_types = ("text/html",)
 
     def post(self) -> None:
-        body = self.request.body
-        if len(body) > self.cfg.max_json_body_bytes:
-            raise ApiError(413, "Document exceeds the 50 MB limit")
+        body = self.body_bytes()
         if not body:
             raise ApiError(400, "Send the HTML document as the request body")
         try:

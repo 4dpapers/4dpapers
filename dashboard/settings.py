@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -76,14 +77,22 @@ def is_loopback(address: str) -> bool:
         return False
 
 
+_PUBLISH_SPEC = re.compile(
+    r"(?:\[(?P<v6>[0-9A-Fa-f:.]+)\]|(?P<host>[^:\[\]\s/]+)):\d+(?:-\d+)?:\d+(?:-\d+)?(?:/(?:tcp|udp|sctp))?"
+)
+
+
 def published_host(spec: str) -> str:
-    """The host-side address of a Docker ``[host:]hostPort:containerPort`` spec;
-    empty when the spec names no address, which publishes on every interface."""
-    spec = spec.strip()
-    if spec.startswith("["):
-        return spec[1:].split("]", 1)[0]
-    parts = spec.split(":")
-    return parts[0] if len(parts) >= 3 else ""
+    """The host-side address of a Docker ``host:hostPort:containerPort`` spec.
+
+    Empty when the spec names no address (which publishes on every interface)
+    or is not a single well-formed spec: only a spec this understands exactly
+    may vouch for a loopback publish.
+    """
+    match = _PUBLISH_SPEC.fullmatch(spec.strip())
+    if match is None:
+        return ""
+    return match.group("v6") or match.group("host")
 
 
 @dataclass(frozen=True)
@@ -173,6 +182,8 @@ class Settings:
         always accepted: rebinding cannot make a browser send one.
         """
         name = hostname.strip().lower().rstrip(".")
+        if not name:
+            return False
         if name == "localhost" or name.endswith(".localhost"):
             return True
         try:
@@ -184,6 +195,18 @@ class Settings:
             return True
         return name in self.allowed_hosts or name == self.allowed_origin_host
 
+    def proxy_settings(self) -> list[str]:
+        """Names of the settings that say this server is served through a proxy
+        or under a name other machines use."""
+        names = []
+        if self.allowed_origin and not is_loopback(self.allowed_origin_host or ""):
+            names.append("FOURD_ALLOWED_ORIGIN")
+        if any(not is_loopback(host) and not host.endswith(".localhost") for host in self.allowed_hosts):
+            names.append("FOURD_ALLOWED_HOSTS")
+        if self.trusted_proxies:
+            names.append("FOURD_TRUSTED_PROXIES")
+        return names
+
     def startup_report(self) -> tuple[str, str]:
         """``(level, message)`` for the auth configuration: ``ok``, ``warn`` or ``refuse``.
 
@@ -192,12 +215,6 @@ class Settings:
         """
         if self.api_key is not None:
             return ("ok", "")
-        if is_loopback(self.bind_address):
-            return (
-                "warn",
-                "WARNING: FOURD_API_KEY is not set; the dashboard is UNAUTHENTICATED. "
-                f"It is bound to loopback ({self.bind_address}) so only this machine can reach it.",
-            )
         if self.allow_insecure:
             return (
                 "warn",
@@ -205,6 +222,26 @@ class Settings:
                 f"{self.bind_address or 'all interfaces'}. Anyone who can reach this address can "
                 "read and write the workspace and run code through it. Continuing because "
                 "FOURD_ALLOW_INSECURE is set.",
+            )
+        proxied = self.proxy_settings()
+        if proxied:
+            # A loopback bind or publish says nothing once a proxy forwards to it.
+            return (
+                "refuse",
+                "REFUSING TO START: FOURD_API_KEY is not set, and "
+                f"{', '.join(proxied)} configure{'s' if len(proxied) == 1 else ''} this server to be "
+                "reached through a proxy or under a public name. Every route would be open to "
+                "whoever can reach that proxy.\n"
+                "  Fix one of:\n"
+                "    - set FOURD_API_KEY to a long random secret (recommended), or\n"
+                f"    - unset {', '.join(proxied)}, or\n"
+                "    - set FOURD_ALLOW_INSECURE=1 to run unauthenticated anyway.",
+            )
+        if is_loopback(self.bind_address):
+            return (
+                "warn",
+                "WARNING: FOURD_API_KEY is not set; the dashboard is UNAUTHENTICATED. "
+                f"It is bound to loopback ({self.bind_address}) so only this machine can reach it.",
             )
         if self.publish_spec and is_loopback(published_host(self.publish_spec)):
             return (

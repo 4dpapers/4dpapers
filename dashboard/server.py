@@ -48,8 +48,7 @@ class Services:
 class NotFoundHandler(ApiHandler):
     requires_auth = False
 
-    def prepare(self) -> None:
-        super().prepare()
+    def after_gate(self) -> None:
         raise ApiError(404, "Not found")
 
 
@@ -125,6 +124,11 @@ def make_app(
     for _, handler, *_ in table:
         if not issubclass(handler, Gate):
             raise TypeError(f"{handler.__name__} must derive from dashboard.http.Gate")
+        if handler.prepare is not Gate.prepare:
+            raise TypeError(
+                f"{handler.__name__} overrides prepare(), which is where the gate runs; "
+                "put per-request setup in after_gate()"
+            )
 
     services = Services(
         builds=compile_plugin.Builds(),

@@ -24,7 +24,10 @@ def _read_config(path: Path) -> dict:
     try:
         config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     except yaml.YAMLError as exc:
-        raise ApiError(500, f"_shortcuts.yml is not valid YAML: {exc}") from exc
+        # The parser's message quotes the offending line, and this file is hidden.
+        mark = getattr(exc, "problem_mark", None)
+        where = f" (line {mark.line + 1})" if mark is not None else ""
+        raise ApiError(500, f"_shortcuts.yml is not valid YAML{where}") from exc
     if not isinstance(config, dict) or not isinstance(config.get("shortcuts", {}), dict):
         raise ApiError(500, "_shortcuts.yml must contain a 'shortcuts' mapping")
     return config

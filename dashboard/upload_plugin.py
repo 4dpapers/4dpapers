@@ -241,7 +241,9 @@ def install_files(staged: list[Path], project_root: Path, *, replace: bool = Fal
     if duplicates:
         raise ValueError(f"upload contains several files named: {', '.join(duplicates)}")
     for name in names:
-        if not workspace.check_read(project_root, data_dir / name):
+        # A link at the destination would send the copy somewhere else: the
+        # write policy of that other place was never checked.
+        if (data_dir / name).is_symlink() or not workspace.check_read(project_root, data_dir / name):
             raise ValueError(f"file name not permitted: {name}")
     conflicts = sorted(name for name in names if (data_dir / name).exists())
     if conflicts and not replace:
@@ -281,16 +283,23 @@ class UploadFileHandler(ApiHandler):
 
     body_types = None  # the body is the file itself, of any media type
 
-    def prepare(self) -> None:
+    def initialize(self, **kwargs) -> None:
+        super().initialize(**kwargs)
         self._file = None
         self._destination: Path | None = None
         self._complete = False
         self._received = 0
         self._rejection: ApiError | None = None
         self._drain_until = 0.0
-        super().prepare()
+
+    def max_body_bytes(self) -> int:
+        return _NO_TORNADO_CAP  # this route enforces its own limit while streaming
+
+    def after_gate(self) -> None:
         if self.request.method != "POST":
             return
+        # No deadline: a multi-gigabyte upload over a slow link is legitimate.
+        self.request.connection.set_body_timeout(None)
 
         upload_id = self.request.headers.get("X-Upload-Id", "")
         rel_path = urllib.parse.unquote(self.request.headers.get("X-Rel-Path", ""))

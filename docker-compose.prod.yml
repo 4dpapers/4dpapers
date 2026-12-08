@@ -2,6 +2,10 @@ services:
   4dpapers:
     expose:
       - "5006"
+    environment:
+      # Caddy forwards the public internet to the app, so the loopback publish
+      # of docker-compose.yml must not let it start without FOURD_API_KEY.
+      - FOURD_PUBLISH=
 
   caddy:
     image: caddy:2

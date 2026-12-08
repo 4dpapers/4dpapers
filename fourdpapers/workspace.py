@@ -114,6 +114,28 @@ def check_read(root: Path, path: Path) -> Decision:
     return _visible_parts(lexical) and _visible_parts(resolved)
 
 
+def check_served(root: Path | str, path: Path | str) -> Decision:
+    """May ``path`` be served from the static directory ``root`` (build output,
+    figure assets)?
+
+    Looser than `check_read` about names a build legitimately produces there
+    (``main_files/``, ``_extensions/``), equally strict about secrets: hidden
+    files, key material, agent files, runtime state. A symlink that leaves
+    ``root`` is refused.
+    """
+    for parts in (_lexical_parts(Path(root), Path(path)), relative_parts(Path(root), Path(path))):
+        if parts is None:
+            return Decision(False, "path is outside the served directory")
+        folded = [_fold(part) for part in parts]
+        if any(part.startswith(".") for part in folded):
+            return Decision(False, "hidden files are not accessible")
+        if folded and (folded[-1] in HIDDEN_FILE_NAMES or folded[-1].endswith(SECRET_SUFFIXES)):
+            return Decision(False, "access denied")
+        if len(folded) > 1 and folded[0] == "state" and folded[1] != "figures":
+            return Decision(False, "runtime state is not accessible")
+    return _ALLOW
+
+
 def check_write(root: Path, path: Path) -> Decision:
     """May ``path`` be created or overwritten through the API?"""
     readable = check_read(root, path)
@@ -232,6 +254,8 @@ def write_text_files(root: Path, files: object, *, max_file_bytes: int = 10 * 10
         decision = check_write(root, path)
         if not decision:
             raise WriteRejected(relative, decision.reason)
+        if path.is_dir():
+            raise WriteRejected(relative, "is a directory")
         pending.append((path, relative, data))
 
     for path, _, data in pending:

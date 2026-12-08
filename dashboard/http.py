@@ -1,7 +1,10 @@
 """The request gate every route passes through, and shared HTTP plumbing.
 
 Order of checks in ``Gate.prepare``: Host allow-list, Origin (state-changing
-methods only), API key, Content-Type. A handler body runs only after all four.
+methods only), API key, Content-Type. They run on the request head: a request
+that fails one is answered before any of its body is read, and a handler body
+runs only after all four. Handlers never override ``prepare``; per-request
+setup goes in ``after_gate`` (``make_app`` enforces this).
 
 Threat model. Without an API key the server trusts whoever can connect, so it
 binds loopback by default. A browser on the same machine can still be pointed
@@ -19,19 +22,24 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import re
 import time
 from collections import OrderedDict
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import tornado.web
 
 from dashboard.settings import Settings
+from fourdpapers import workspace
 
 API_KEY_HEADER = "X-API-Key"
 API_KEY_COOKIE = "fourd_api_key"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _CORS_HEADERS = "Content-Type, X-API-Key, X-Upload-Id, X-Rel-Path"
+_HOST_HEADER = re.compile(r"(?:\[([0-9A-Fa-f:.]+)\]|([^:\[\]\s/@]+))(?::\d{1,5})?")
+# How long a client may take to send a request body once its head was accepted.
+BODY_TIMEOUT_S = 600.0
 
 
 class ApiError(tornado.web.HTTPError):
@@ -47,11 +55,26 @@ class ApiError(tornado.web.HTTPError):
 
 
 def split_host(host_header: str) -> str:
-    """The hostname of a ``Host`` header, without port or IPv6 brackets."""
-    host = host_header.strip()
-    if host.startswith("["):
-        return host[1:].split("]", 1)[0]
-    return host.rsplit(":", 1)[0] if ":" in host else host
+    """The hostname of a ``Host`` header, without port or IPv6 brackets; empty
+    when the header is not ``host``, ``host:port`` or ``[v6]:port``."""
+    match = _HOST_HEADER.fullmatch(host_header.strip())
+    if match is None:
+        return ""
+    return match.group(1) or match.group(2)
+
+
+def client_bucket(address: str) -> str | None:
+    """The rate-limit identity of an IP address: IPv4-mapped addresses count as
+    their IPv4 form and an IPv6 /64 as one client. ``None`` if not an address."""
+    try:
+        parsed = ipaddress.ip_address(address.strip())
+    except ValueError:
+        return None
+    if parsed.version == 6:
+        if parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(ipaddress.ip_network((int(parsed) >> 64 << 64, 64)))
+    return str(parsed)
 
 
 class RateLimiter:
@@ -81,8 +104,14 @@ class RateLimiter:
         return 0.0
 
 
+@tornado.web.stream_request_body
 class Gate(tornado.web.RequestHandler):
-    """The security checks, shared by API and static-file handlers."""
+    """The security checks, shared by API and static-file handlers.
+
+    Request bodies are streamed, so ``prepare`` (and with it the gate) runs as
+    soon as the request head has arrived. A body is kept only up to
+    ``max_json_body_bytes``; read it with ``body_bytes()``.
+    """
 
     #: Whether the route needs the API key when one is configured.
     requires_auth = True
@@ -96,6 +125,48 @@ class Gate(tornado.web.RequestHandler):
     @property
     def services(self):
         return self.application.settings["services"]
+
+    def initialize(self, **kwargs: Any) -> None:
+        self._body_chunks: list[bytes] = []
+        self._body_size = 0
+        self._body_too_large = False
+        super().initialize(**kwargs)
+
+    def prepare(self) -> None:
+        self.gate()
+        connection = self.request.connection
+        if hasattr(connection, "set_body_timeout"):
+            connection.set_body_timeout(BODY_TIMEOUT_S)
+        declared = self.request.headers.get("Content-Length", "")
+        if declared.isdigit() and int(declared) > self.max_body_bytes():
+            raise self.body_too_large()
+        self.after_gate()
+
+    def after_gate(self) -> None:
+        """Per-request setup, run once the request has passed the gate."""
+
+    def max_body_bytes(self) -> int:
+        return self.cfg.max_json_body_bytes
+
+    def body_too_large(self) -> ApiError:
+        return ApiError(413, f"Request body exceeds {self.max_body_bytes() // (1024 * 1024)} MB limit")
+
+    def data_received(self, chunk: bytes) -> None:
+        self._body_size += len(chunk)
+        if self._body_size > self.max_body_bytes():
+            # Read and dropped: the method answers 413 once the client is done sending.
+            self._body_too_large = True
+            self._body_chunks.clear()
+        else:
+            self._body_chunks.append(chunk)
+
+    def body_bytes(self) -> bytes:
+        """The request body."""
+        if self._body_too_large:
+            raise self.body_too_large()
+        if len(self._body_chunks) > 1:
+            self._body_chunks = [b"".join(self._body_chunks)]
+        return self._body_chunks[0] if self._body_chunks else b""
 
     def gate_headers(self) -> None:
         self.set_header("X-Content-Type-Options", "nosniff")
@@ -136,16 +207,20 @@ class Gate(tornado.web.RequestHandler):
             return headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
         if self.cfg.allowed_origin and origin.rstrip("/") == self.cfg.allowed_origin:
             return True
+        # An origin is scheme://host[:port] and nothing else.
+        parts = urlsplit(origin)
+        if parts.scheme.lower() not in ("http", "https") or parts.path or parts.query or parts.fragment:
+            return False
         # The Host header has already passed the allow-list, so an Origin
         # naming the same host and port is this server's own page. The scheme
         # is not compared: behind a TLS proxy the server itself sees http.
-        return urlsplit(origin).netloc.lower() == self.request.host.lower()
+        return parts.netloc.lower() == self.request.host.lower()
 
     def _key_matches(self, expected: str) -> bool:
         provided = (
             self.request.headers.get(API_KEY_HEADER, "")
-            or self.get_cookie(API_KEY_COOKIE, default="")
-            or ""
+            # The dashboard stores the key percent-encoded (encodeURIComponent).
+            or unquote(self.get_cookie(API_KEY_COOKIE, default="") or "")
         )
         return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
 
@@ -180,18 +255,23 @@ class Gate(tornado.web.RequestHandler):
         own rate-limit bucket.
         """
         peer = self.request.remote_ip
+        own = client_bucket(peer) or peer
         proxies = self.cfg.trusted_proxies
         if not proxies or not _in_networks(peer, proxies):
-            return peer
+            return own
         forwarded = [
             hop.strip()
             for hop in self.request.headers.get("X-Forwarded-For", "").split(",")
             if hop.strip()
         ]
         for hop in reversed(forwarded):
+            bucket = client_bucket(hop)
+            if bucket is None:
+                # Not an address: whoever wrote it, it identifies nobody.
+                return own
             if not _in_networks(hop, proxies):
-                return hop
-        return peer
+                return bucket
+        return own
 
 
 def _in_networks(address: str, networks) -> bool:
@@ -210,17 +290,12 @@ class ApiHandler(Gate):
         self.set_header("Content-Type", "application/json")
         self.set_header("Cache-Control", "no-store")
 
-    def prepare(self) -> None:
-        self.gate()
-
     def options(self, *args: str, **kwargs: str) -> None:
         self.set_status(204)
 
     def json_body(self) -> dict[str, Any]:
         """The request body as a JSON object; an empty body is ``{}``."""
-        body = self.request.body
-        if len(body) > self.cfg.max_json_body_bytes:
-            raise ApiError(413, f"Request body exceeds {self.cfg.max_json_body_bytes // (1024 * 1024)} MB limit")
+        body = self.body_bytes()
         if not body:
             return {}
         try:
@@ -247,13 +322,20 @@ class GatedStaticFileHandler(Gate, tornado.web.StaticFileHandler):
     def set_default_headers(self) -> None:
         self.gate_headers()
 
-    def prepare(self) -> None:
-        self.gate()
-
 
 class WorkspaceFileHandler(GatedStaticFileHandler):
     """Build output and figure assets: authenticated and never cached, because
-    a rebuild replaces them under the same name."""
+    a rebuild replaces them under the same name.
+
+    Quarto copies whatever a document lists as ``resources:`` into the output
+    directory, and a symlink can point anywhere, so each file is checked
+    against the workspace policy before it is served.
+    """
+
+    def validate_absolute_path(self, root: str, absolute_path: str) -> str | None:
+        if not workspace.check_served(root, absolute_path):
+            raise ApiError(403, "Access denied")
+        return super().validate_absolute_path(root, absolute_path)
 
     def set_extra_headers(self, path: str) -> None:
         self.set_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
