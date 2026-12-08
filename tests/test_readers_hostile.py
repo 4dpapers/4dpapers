@@ -332,14 +332,18 @@ def test_xdmf_spellings_vtk_accepts_are_not_refused(tmp_path, topology):
     assert (mesh.n_points, mesh.n_cells) == (4, 1)
 
 
-def test_xdmf_empty_compound_attribute_as_written_by_vtk_is_not_refused(tmp_path):
-    """vtkXdmfWriter leaves arrays of a type it cannot serialise empty; the reader zero-fills them."""
+def test_xdmf_empty_compound_attribute_as_written_by_vtk_is_dropped(tmp_path):
+    """vtkXdmfWriter leaves arrays of a type it cannot serialise empty. VTK's reader
+    then returns uninitialised memory for them (zeros on macOS, garbage on Linux),
+    so the file loads and the empty attribute is left out."""
     attribute = (
         "<Attribute Name='extra' AttributeType='None' Center='Node'>"
         "<DataItem Dimensions='4' NumberType='Compound' Format='XML'>\n\n</DataItem></Attribute>"
     )
     with open_dataset(_xdmf(tmp_path, XDMF_GEOMETRY + XDMF_TOPOLOGY + attribute)) as ds:
-        assert ds.mesh(0).point_data["extra"].tolist() == [0.0] * 4
+        mesh = ds.mesh(0)
+        assert (mesh.n_points, mesh.n_cells) == (4, 1)
+        assert "extra" not in mesh.point_data and "extra" not in ds.fields(0).point
 
 
 def test_xdmf_empty_compound_attribute_cannot_ask_for_gigabytes(tmp_path):

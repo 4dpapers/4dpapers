@@ -34,8 +34,10 @@ _TOPOLOGY_NODES: dict[str, int | None] = {
 _STRUCTURED = frozenset({"2dsmesh", "2drectmesh", "2dcorectmesh", "3dsmesh", "3drectmesh", "3dcorectmesh"})
 _SLICE = 1 << 20
 # vtkXdmfWriter writes an array of a type it cannot serialise as an empty item of
-# `NumberType="Compound"` and the reader zero-fills it; any other item that lists
-# fewer values than its Dimensions is read back as uninitialised memory.
+# `NumberType="Compound"`. The reader allocates it and never fills it, so its
+# values are uninitialised memory (zeros on one machine, garbage on another):
+# such an attribute is accepted and then dropped. Any other item that lists
+# fewer values than its Dimensions is refused.
 _EMPTY_COMPOUND_LIMIT = 1 << 26
 
 
@@ -241,10 +243,33 @@ def _temporal_grids(path: Path) -> tuple[list[int], int]:
     return temporal, len(grids)
 
 
+def _empty_attributes(path: Path) -> set[str]:
+    """Attributes whose data the file leaves empty (see `_EMPTY_COMPOUND_LIMIT`)."""
+    empty = set()
+    for attribute in ElementTree.parse(path).getroot().iter("Attribute"):
+        item = attribute.find("DataItem")
+        if item is not None and item.get("Format", "XML").upper() == "XML" and not (item.text or "").strip():
+            empty.add(attribute.get("Name", ""))
+    return empty
+
+
+def _without(output, names: set[str]):
+    if isinstance(output, pv.MultiBlock):
+        for block in output:
+            _without(block, names)
+    elif output is not None:
+        for data in (output.point_data, output.cell_data):
+            for name in names & set(data.keys()):
+                del data[name]
+    return output
+
+
 def open_xdmf(path: Path, cache_size: int | None) -> PipelineDataset:
     temporal, n_grids = _temporal_grids(path)
+    empty = _empty_attributes(path)
 
     def select(output: pv.DataObject) -> pv.DataSet | pv.MultiBlock | None:
+        output = _without(output, empty)
         # Writers such as meshio park the shared mesh in a sibling grid of the
         # temporal collection; appending it would duplicate every point.
         if isinstance(output, pv.MultiBlock) and temporal and output.n_blocks == n_grids:
