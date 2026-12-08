@@ -176,7 +176,129 @@ def test_templated_export_is_signed_last_and_verifies(bare_project, tmp_path, mo
     verification = verify_signed_html(text)
     assert verification.is_valid, verification.reason
     assert 'id="fourd-template-preset"' in text and "#123456" in text
-    assert text.count("@font-face") == 4 and "data:font/woff2;base64," in text
+    # The template's four faces; the embedded Quarto theme brings its own icon font.
+    assert text.count("data:font/woff2;base64,") >= 4 and text.count("@font-face") >= 4
+
+
+# Findings of the wave 1 review
+
+
+_SUBRESOURCE = __import__("re").compile(
+    r"<(?:img|script|link|iframe|video|audio|source)\b[^>]*?\b(?:src|href)=[\"']([^\"']+)[\"']", 2
+)
+
+
+def local_references(html_path: Path) -> list[str]:
+    """Sub-resources of a page that are files beside it (not data:, remote or app-served)."""
+    found = _SUBRESOURCE.findall(html_path.read_text(encoding="utf-8"))
+    return [ref for ref in found if not ref.startswith(("data:", "#", "http://", "https://", "//", "/", "about:"))]
+
+
+def missing_references(html_path: Path) -> list[str]:
+    return [ref for ref in local_references(html_path)
+            if not (html_path.parent / ref.split("?", 1)[0].split("#", 1)[0]).is_file()]
+
+
+def test_standalone_html_depends_on_no_other_file(extension_project):
+    """The download used to link twelve files under main_files/libs/ and open unstyled."""
+    result = publish(extension_project, None, "html", None, [])
+    assert local_references(result.path) == []
+    assert "<style" in result.path.read_text(encoding="utf-8")
+
+
+def test_standalone_check_rejects_a_page_that_links_local_files(tmp_path):
+    from fourdpapers.publish import OutputRejected
+    from fourdpapers.publish.validate import validate_standalone_html
+
+    page = tmp_path / "x.html"
+    page.write_text('<html><head><script src="main_files/libs/quarto-html/quarto.js"></script></head></html>')
+    with pytest.raises(OutputRejected, match="main_files/libs/quarto-html/quarto.js"):
+        validate_standalone_html(page)
+    page.write_text('<html><body><a href="other.html">x</a><img src="data:image/png;base64,AA=="></body></html>')
+    validate_standalone_html(page)
+
+
+def test_building_one_format_leaves_the_other_previews_intact(extension_project):
+    """Quarto keeps every HTML format's libraries in one <stem>_files directory
+    and replaces it on each render, so a paper view used to strip the styles
+    off the interactive preview that was still on screen (and the reverse)."""
+    out = extension_project.output_dir
+    preview = publish(extension_project, None, "preview", None, []).path
+    assert local_references(preview), "the preview is expected to link its libraries"
+    assert missing_references(preview) == []
+
+    paperview = publish(extension_project, None, "paperview", None, []).path
+    assert missing_references(preview) == [] and missing_references(paperview) == []
+
+    publish(extension_project, None, "html", None, [])
+    assert missing_references(preview) == [] and missing_references(paperview) == []
+
+    publish(extension_project, None, "preview", None, [])
+    assert missing_references(out / "main.html") == [] and missing_references(paperview) == []
+
+
+@needs_latex
+def test_a_pdf_export_leaves_the_previews_intact(extension_project):
+    preview = publish(extension_project, None, "preview", None, []).path
+    publish(extension_project, None, "pdf", None, [])
+    assert missing_references(preview) == []
+
+
+def test_server_secrets_do_not_reach_the_render(bare_project, tmp_path, monkeypatch):
+    """Any client that may compile could print them with Quarto's env shortcode."""
+    private = write_keypair(tmp_path)
+    secrets = {
+        "FOURD_API_KEY": "server-key-SECRET1", "ANTHROPIC_API_KEY": "sk-ant-SECRET2",
+        "OPENAI_API_KEY": "sk-SECRET3", "GEMINI_API_KEY": "SECRET4",
+        "FOURD_SIGNING_PRIVATE_KEY_PATH": str(private),
+    }
+    for name, value in secrets.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("HARMLESS_SETTING", "visible-value")
+    lines = [f"{name}=[{{{{< env {name} unset >}}}}]" for name in [*secrets, "HARMLESS_SETTING"]]
+    (bare_project.root / "main.qmd").write_text("# T\n\n" + "\n\n".join(lines) + "\n", encoding="utf-8")
+
+    result = publish(bare_project, None, "preview", None, [])
+
+    text = result.path.read_text(encoding="utf-8")
+    assert "visible-value" in text
+    for name, value in secrets.items():
+        assert value not in text, name
+    # Signing still happens, in this process, after the render.
+    assert result.signed is True and verify_signed_html(text).is_valid
+
+
+def test_output_is_signed_once_even_when_the_project_lists_the_signing_hook(extension_project, tmp_path, monkeypatch):
+    private = write_keypair(tmp_path)
+    monkeypatch.setenv("FOURD_SIGNING_PRIVATE_KEY_PATH", str(private))
+    assert "sign_rendered_html.py" in (extension_project.root / "_quarto.yml").read_text()
+    log: list[str] = []
+
+    result = publish(extension_project, None, "preview", None, log)
+
+    text = result.path.read_text(encoding="utf-8")
+    assert result.signed is True and verify_signed_html(text).is_valid
+    assert not any("Signed rendered HTML" in line for line in log), "the hook signed too"
+    assert [line for line in log if "Signed HTML output" in line] == ["Signed HTML output: main.html"]
+
+
+def test_preview_builds_when_the_paper_itself_asks_for_embedded_resources(extension_project):
+    """`embed-resources: true` in a paper used to break its own preview: pandoc
+    tried to inline the app-served figure frames as files."""
+    root = extension_project.root
+    shutil.copytree(_REPO / "examples" / "niederer" / "data" / "niederer", root / "data" / "niederer")
+    (root / "main.qmd").write_text(
+        "---\ntitle: Embedded\nformat:\n  html:\n    embed-resources: true\n---\n\n"
+        '{{< 4d-image id="slab" src="data/niederer/niederer.vtk.series" field="Vm" time="last" >}}\n',
+        encoding="utf-8",
+    )
+    for fmt, expected in (("preview", "/state/figures/slab.html"), ("paperview", "/state/figures/slab.png")):
+        log: list[str] = []
+        result = publish(extension_project, None, fmt, None, log)
+        assert expected in result.path.read_text(encoding="utf-8"), fmt
+    standalone = publish(extension_project, None, "html", None, [])
+    assert local_references(standalone.path) == []
+    assert "srcdoc=" in standalone.path.read_text(encoding="utf-8")
 
 
 # The same pipeline through the server
@@ -340,7 +462,8 @@ def test_render_environment_points_hooks_at_the_project_and_this_interpreter(bar
 
     root = bare_project.root
     assert f"ROOT={root}" in log and f"PY={sys.executable}" in log
-    assert {"APP=1", "PAPER=1", "STRICT=1"} <= set(log)
+    # STRICT: no hook reads it any more, so it is no longer set.
+    assert {"APP=1", "PAPER=1", "STRICT="} <= set(log)
     args = next(line for line in log if line.startswith("ARGS="))
     assert args.startswith(f"ARGS=render {root / 'main.qmd'} --to html --profile paperview --output main-paperview.html --metadata csl=")
     assert args.endswith("/csl/numeric.csl")

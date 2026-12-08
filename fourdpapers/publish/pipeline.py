@@ -7,6 +7,8 @@ responsive run it in a worker thread.
 """
 from __future__ import annotations
 
+import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,19 +53,21 @@ _FORMATS: dict[str, _Format] = {
     "paperview": _Format(
         "{stem}-paperview.html",
         ("--to", "html", "--profile", "paperview", "--output", "{stem}-paperview.html"),
-        (("FOURD_APP_MODE", "1"), ("FOURD_PAPER_VIEW", "1"), ("FOURD_STRICT_STATIC_EXPORT", "1")),
+        (("FOURD_APP_MODE", "1"), ("FOURD_PAPER_VIEW", "1")),
         "text/html",
     ),
     "html": _Format(
         "{stem}-standalone.html",
-        ("--to", "html", "--output", "{stem}-standalone.html"),
+        # --embed-resources on the command line outranks the document and the
+        # profiles, so the download never links a file beside it.
+        ("--to", "html", "--embed-resources", "--output", "{stem}-standalone.html"),
         (),
         "text/html",
     ),
     "pdf": _Format(
         "{stem}.pdf",
         ("--to", "pdf", "--output", "{stem}.pdf"),
-        (("FOURD_STRICT_STATIC_EXPORT", "1"),),
+        (),
         "application/pdf",
     ),
 }
@@ -151,6 +155,8 @@ def publish(
         validate_pdf(output)
         return PublishResult(output, fmt, qmd, spec.media_type, signed=False)
 
+    if fmt in ("preview", "paperview"):
+        keep_own_libraries(project, qmd, output)
     if fmt == "paperview":
         validate_paperview_html(project, output, allow_remote=allow_remote)
     elif fmt == "html":
@@ -159,10 +165,31 @@ def publish(
             output = _write_templated(project, qmd, output, template)
 
     # Signing is the last write: any edit after it would invalidate the signature.
+    # It happens here and not in the render: the key is withheld from Quarto.
     signed = sign_html_file_if_configured(output)
     if signed:
         log.append(f"Signed HTML output: {output.name}")
     return PublishResult(output, fmt, qmd, spec.media_type, signed=signed)
+
+
+def keep_own_libraries(project: Project, qmd: Path, output: Path) -> None:
+    """Give a previewed page a library directory no other build touches.
+
+    Quarto writes the libraries of every HTML format of a paper into one
+    ``<stem>_files`` directory and replaces that directory on each render, so
+    building one format would strip the scripts and styles off another that is
+    still being viewed. The directory is renamed after the page and the page's
+    links follow it.
+    """
+    shared = project.output_dir / f"{qmd.stem}_files"
+    own = project.output_dir / f"{output.name}_files"
+    shutil.rmtree(own, ignore_errors=True)
+    if not shared.is_dir():
+        return
+    shared.rename(own)
+    link = re.compile(r"""((?:src|href)=["'])""" + re.escape(shared.name) + "/")
+    text = output.read_text(encoding="utf-8")
+    output.write_text(link.sub(lambda match: match.group(1) + own.name + "/", text), encoding="utf-8")
 
 
 def _write_templated(project: Project, qmd: Path, rendered: Path, template: Template) -> Path:

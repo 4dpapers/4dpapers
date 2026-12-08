@@ -229,6 +229,10 @@ local function interactive_html(figure)
   return raw_html(figure .. page_runtime_once())
 end
 
+-- Marks a reference the dashboard serves. With `embed-resources: true` pandoc
+-- would otherwise try to read /state/figures/... as a file and fail the render.
+local SERVED_BY_APP = 'data-external="1"'
+
 local function state_figure_url(file)
   return "/" .. FIG_DIR .. file .. "?v=" .. file_version(FIG_DIR .. file)
 end
@@ -238,7 +242,7 @@ end
 local function figure_iframe(fig_id, stem, extra_attrs, style)
   local source
   if APP_MODE then
-    source = 'src="' .. state_figure_url(stem .. ".html") .. '"'
+    source = 'src="' .. state_figure_url(stem .. ".html") .. '" ' .. SERVED_BY_APP
   else
     source = 'data-fourd-inject="' .. FIG_DIR .. stem .. '.html"'
   end
@@ -274,7 +278,7 @@ local function paperview_image(stem, caption, missing_text)
     return raw_html(figure_html(notice_html(missing_text), caption))
   end
   return raw_html(figure_html(
-    '<img src="/' .. FIG_DIR .. stem .. '.png" style="width:100%;display:block;">', caption))
+    '<img ' .. SERVED_BY_APP .. ' src="/' .. FIG_DIR .. stem .. '.png" style="width:100%;display:block;">', caption))
 end
 
 local function paperview_png_grid(sub_ids, ncols, caption)
@@ -284,7 +288,7 @@ local function paperview_png_grid(sub_ids, ncols, caption)
     -- items are block containers and crashes on a bare <img>.
     if file_exists(FIG_DIR .. sub_id .. ".png") then
       table.insert(cells,
-        '<div><img src="/' .. FIG_DIR .. sub_id .. '.png" style="width:100%;display:block;"></div>\n')
+        '<div><img ' .. SERVED_BY_APP .. ' src="/' .. FIG_DIR .. sub_id .. '.png" style="width:100%;display:block;"></div>\n')
     else
       table.insert(cells, '<div>' .. notice_html(not_rendered("Figure", sub_id)) .. '</div>\n')
     end
@@ -746,7 +750,7 @@ local function fourd_graph_panel(args, kwargs)
 
   if PAPER_VIEW then
     return with_notice(problem_with_ids, raw_html(figure_html(subfigure_grid_html(items, cols, gap, function(item)
-      return '<img src="/' .. FIG_DIR .. item.id .. '.png" alt="' ..
+      return '<img ' .. SERVED_BY_APP .. ' src="/' .. FIG_DIR .. item.id .. '.png" alt="' ..
         attr_escape(item.alt ~= "" and item.alt or item.caption) .. '" ' ..
         'style="display:block;width:100%;max-width:100%;height:auto;box-sizing:border-box;">'
     end), caption, figure_attrs)))

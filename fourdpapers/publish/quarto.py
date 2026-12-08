@@ -26,8 +26,17 @@ def find_quarto() -> str | None:
     return shutil.which("quarto", path=_search_path())
 
 
+# Secrets of the server itself. A document can print any variable it is given
+# (``{{< env NAME >}}``), and whoever may compile chooses the document.
+WITHHELD_FROM_RENDER = (
+    "FOURD_API_KEY",
+    "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
+    "FOURD_SIGNING_PRIVATE_KEY_PATH", "FOURD_SIGNING_PUBLIC_KEY_PATH", "FOURD_SIGNING_KEY_ID",
+)
+
+
 def render_environment(project: Project, extra: dict[str, str]) -> dict[str, str]:
-    env = os.environ.copy()
+    env = {name: value for name, value in os.environ.items() if name not in WITHHELD_FROM_RENDER}
     # Hooks and executable cells must run under the interpreter that has this
     # package installed, whatever `python3` resolves to on the caller's PATH.
     interpreter_dir = str(Path(sys.executable).parent)

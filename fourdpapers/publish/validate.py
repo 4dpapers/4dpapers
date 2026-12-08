@@ -38,6 +38,11 @@ _INCLUDE_DIRECTIVE_RE = re.compile(
 _FENCED_BLOCK_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
 _RAW_PASSTHROUGH_BLOCK_RE = re.compile(r"```\{=[^}\n]*\}\n(.*?)```", re.DOTALL)
 _BARE_URL_RE = re.compile(r"https?://[^\s\"'()<>{}\[\]]+", re.IGNORECASE)
+_SUBRESOURCE_RE = re.compile(
+    r"<(?:img|script|link|iframe|video|audio|source)\b[^>]*?\b(?:src|href)=[\"']([^\"']+)[\"']",
+    re.IGNORECASE,
+)
+_SELF_SUFFICIENT_PREFIXES = ("data:", "#", "http://", "https://", "//", "about:", "blob:", "mailto:")
 _FIGURE_ASSET_RE = re.compile(r'src="((?:\.\./state/figures|/state/figures)/[^"]+)"')
 
 
@@ -59,6 +64,12 @@ def validate_standalone_html(html_path: Path) -> None:
     if _has_placeholder(text):
         raise OutputRejected(
             "Standalone HTML export contains unresolved figure placeholders. Rebuild the figures first."
+        )
+    local = [ref for ref in _SUBRESOURCE_RE.findall(text) if not ref.lower().startswith(_SELF_SUFFICIENT_PREFIXES)]
+    if local:
+        raise OutputRejected(
+            "Standalone HTML export still links files that will not travel with it: "
+            + ", ".join(dict.fromkeys(local[:5]))
         )
 
 
