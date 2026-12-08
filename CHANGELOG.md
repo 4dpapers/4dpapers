@@ -1,5 +1,85 @@
 # Changelog
 
+## Unreleased
+
+A restructuring of the whole code base ("agent-ready core"), followed by an
+independent review whose findings are fixed here. Details and what is still
+open: `docs/refactor/wave1-handoff.md`, `docs/refactor/wave1-review.md`.
+
+### Added
+
+- **`fourdpapers` command**, with JSON output, so the tool can be driven from
+  a terminal or by an AI agent: `inspect` (what a dataset contains),
+  `snapshot` (one PNG of a dataset, no paper needed), `init` (make a directory
+  a workspace), `validate` (a paper's problems with file and line), `render`
+  (HTML or PDF), `state` (saved cameras and selections), `serve`.
+- Running without Docker: `pip install -e .`, `fourdpapers init`,
+  `fourdpapers serve`.
+- `fourdpapers.readers`: one `open_dataset()` for every format, reading steps
+  on demand with a bounded cache. New: `.vti`, `.vtr`, `.vts`, `.vtm` and the
+  parallel XML kinds as single files and as series members.
+- `FOURD_IGNORE_UI_STATE=1` renders the field and time written in the paper
+  instead of the selection last saved from the browser.
+- Uploads that would overwrite data answer 409 and accept `"replace": true`.
+
+### Changed
+
+- **Colours.** A field has one colour range per data source: the range of the
+  data over the figure's steps, as `fourdpapers inspect` reports it. Frames of
+  a time series and cells of a panel now share a scale. Existing figures can
+  change colour, in HTML and in PDF.
+- **A figure that cannot be generated fails the build** for every format,
+  after the other figures were attempted.
+- **Server.** Binds `127.0.0.1` by default; Docker Compose publishes on
+  loopback. Without `FOURD_API_KEY` the server starts only when nothing but
+  the local machine can reach it, and never when a proxy or public name is
+  configured (`FOURD_ALLOW_INSECURE=1` overrides). Cross-origin and
+  DNS-rebinding requests are refused on every route.
+- **API.** Errors are `{"error": ...}`. `/api/compile` takes
+  `format: interactive|paperview`; `/api/export` takes `format: pdf|html`; a
+  document that fails to build is 422; `/api/verify` takes the HTML as the
+  request body. Removed: `/api/sync`, `/color/<id>`, `/api/shortcuts/check`,
+  `/api/shortcuts/resolve`.
+- **HTML export is one self-contained file.** It used to link a directory of
+  scripts and styles that did not travel with it.
+- **Signatures are version 2** and cover the key id and date as well as the
+  document. Documents signed by 0.1.4 and earlier still verify; a 0.1.4
+  verifier does not recognise new signatures.
+- The server's API key, the AI provider keys and the signing key are no
+  longer in the environment of rendered documents.
+- The figure cache notices changes in files behind an index (series members,
+  an OpenFOAM case, XDMF data) and in saved cameras.
+- Decomposed OpenFOAM cases are read in place, with no temporary copy.
+- `4d-graph` embeds plotly.js and opens offline.
+- Python code moved from `_extensions/4dpaper/` into the `fourdpapers`
+  package. The hook paths named in `_quarto.yml` files are unchanged. A
+  project must link to the installation's extension rather than hold a copy
+  (`fourdpapers init` does this).
+- The image ships a pinned Quarto (1.8.27).
+
+### Fixed
+
+- Signed HTML could be altered, and its signer and date rewritten, without
+  `/api/verify` noticing.
+- A keyless server could start behind the production proxy overlay.
+- Hidden files copied into `_output/` by a document's `resources:` were served.
+- Building the paper view stripped the styles off the interactive preview.
+- `4d-video` did not render at all; then, fixed, it froze a moving mesh.
+- A decimated figure showed wrong colours when the mesh changed size between
+  steps.
+- Decomposed OpenFOAM point values were wrong along processor boundaries.
+- A `4d-panel` without `camera="sync"` crashed the filter; `4d-graph` frames
+  were 29px tall; a captionless figure printed a lone "Figure N" in the PDF.
+- Closing an editor tab could save the wrong file; error text was inserted as
+  HTML; several upload and export requests answered 500.
+- The image could not compile a paper that declares `jupyter: python3`.
+
+### Removed
+
+- The `4d-pvsm` shortcode, the Panel launcher, live file sync over WebSocket,
+  the colour-preview endpoints, and the `fourdpaper` and `scripts.data_loader`
+  import names.
+
 ## 0.1.4 — 2026-09-15
 
 Patch release. Fixes a defect in 0.1.3 that could put placeholder text into a

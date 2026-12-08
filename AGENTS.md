@@ -1,258 +1,322 @@
-# 4Dpapers Agent Reference
+# 4Dpapers: agent reference
 
-This file contains technical guidance for AI agents working with 4Dpapers code and data.
+For AI agents and for people who work the way agents do: from a terminal.
+Written from the code on 2026-12-08; every command here was run on this tree.
+If this file and the code disagree, the code is right and this file has a bug.
 
-## Files & Exposure
+4Dpapers turns Quarto Markdown papers into HTML with live 3D/4D simulation
+figures, and into PDF with static renderings of the same figures. Data can be
+anything the readers open (section 3): CFD cases, FEA results, meshes.
 
-- **`CLAUDE.md`** — Detailed machine-readable reference for coding agents (file system only)
-- **`AGENTS.md`** — This file; technical agent guidance and format support (file system only)
-- **`agents.yaml`** — Curated agent personas exposed to frontend UI when `FOURD_EXPOSE_AGENTS=1`
-- **`/api/agents` endpoint** — Serves agent metadata when enabled (frontend only; hidden from file browser)
+## 1. The loop an agent runs
 
-The generic file browser and `/api/file` endpoint intentionally hide these files so internal guidance is not exposed accidentally to end users browsing papers.
-
----
-
-## Supported Input Data Formats (Quick Reference)
-
-4Dpapers accepts **27+ file formats** across scientific computing domains. Comprehensive format documentation is in **CLAUDE.md § 6**.
-
-### Verification Status (v1)
-
-- **Verified with local automated fixtures:** `.vtu`, `.vtp`, `.vtk`, `.pvd`, `.vtk.series` (synthetic/local mix), `.xdmf` + companion `.h5`, `.stl`, `.obj`, `.ply`, `.msh`, `.med`, `.hdf5`, Plotly `.json`
-- **Externally or manually validated, but missing redistributable local fixtures:** `.foam`, `.openfoam`
-- **Implemented, but not yet fixture-backed enough for a full v1 workflow claim:** `.exo`, `.e`, `.ex2`, `.case`, `.cgns`, real Abaqus `.inp`
-
-Treat the first group as the strongest v1 evidence. Treat the second and third groups as narrower claims until local fixtures or repeatable manual checks are added.
-
-### Quick Lookup by File Extension
-
-**CFD/OpenFOAM:**
-- `.foam`, `.openfoam` → OpenFOAM case (auto-merges parallel decomposed cases)
-- `.case` → EnSight Gold post-processor format
-- `.cgns` → Multi-discipline CFD/FEA interchange
-
-**VTK (Most Common):**
-- `.vtu` → VTK Unstructured Grid (single file or directory of timesteps)
-- `.pvd` → ParaView collection (indexes multiple timesteps)
-- `.vtp` → VTK PolyData (surface meshes)
-- `.vtk` → VTK Legacy format
-- `.vtk.series` → JSON index + individual VTK files (non-OpenFOAM time-series)
-
-**FEA/Structural:**
-- `.exo`, `.e`, `.ex2` → Exodus II (SEACAS standard)
-- `.xdmf`, `.xmf` → XDMF (requires co-located `.h5` HDF5 file)
-
-**Geometry/Static Meshes:**
-- `.stl` → Stereolithography (CAD)
-- `.obj` → Wavefront OBJ (3D models)
-- `.ply` → Polygon File Format (ASCII, binary_LE, or `.ply.gz` gzip-compressed)
-
-**Mesh Generation (meshio is bundled in the official image):**
-- `.msh` → Gmsh mesh file
-- `.med` → Salome MED format
-- `.inp` → Abaqus mesh topology (not `.odb` results)
-- `.hdf5` → Generic HDF5 (note: `.h5` reserved for FLUENT)
-
-**Visualization:**
-- `.json` → Plotly Figure Object (2D/3D charts via `4d-graph` shortcode)
-
-### Input Rules by Domain
-
-| Domain | Best Format | Supports Time-Series | Supports Fields | Notes |
-|--------|-------------|----------------------|-----------------|-------|
-| **CFD** | `.foam` or `.pvd` | YES | YES | OpenFOAM has external/manual validation; EnSight/CGNS fixture coverage is still pending |
-| **FEA** | `.exo` or `.cgns` | YES | YES | Reader support is implemented, but real local fixture coverage is still pending |
-| **Geometry Only** | `.stl`, `.obj`, `.ply` | NO | LIMITED | No animation; static CAD models |
-| **Generic VTK** | `.vtu` or `.vtp` | MULTI | YES | Most flexible; widely supported |
-| **Time Animation** | `.pvd` or `.vtk.series` | YES | YES | Explicit timestep indexing |
-| **Charts/Graphs** | `.json` (Plotly) | CONDITIONAL | N/A | 2D/3D interactive plots only |
-
----
-
-## Common Agent Tasks
-
-### Data Architect
-- **Format selection:** Advise users on which format best suits their simulation output
-- **Import strategy:** Help convert non-native formats to VTK (via meshio, ParaView, etc.)
-- **Pipeline design:** Multi-simulation comparison workflows using `4d-panel` and `4d-timeseries` shortcodes
-- **Reference:** See CLAUDE.md § 6 for full format matrix
-
-### Visualization Engineer
-- **Mesh preparation:** Recommend decimation settings for large meshes
-- **Colour mapping:** Guide on scalar field visualization (heatmaps, custom ranges)
-- **Animation:** Advise on time-series rendering and play button usage
-- **Interactive figures:** Optimize field-switching and camera state for publication-ready visualizations
-- **Reference:** See CLAUDE.md § 3 (shortcode reference) for all rendering options
-
-### Technical Writer
-- **Figure captions:** Writing standards for scientific figures with scalar field labels
-- **Data provenance:** Document source format, preprocessing, and any decimation applied
-- **Reproducibility:** Noting camera positions, field ranges, and timestep selections
-- **Reference:** See CLAUDE.md § 3.1 for caption and metadata attributes
-
-### General Assistant
-- **Format Q&A:** "What formats can I embed?" → See quick reference above
-- **Upload troubleshooting:** "My file won't upload" → Check file size (max 5GB) and extension
-- **Shortcode help:** "How do I embed a time-series?" → `4d-timeseries` shortcode (CLAUDE.md § 3.3)
-- **Camera/fields:** "How do I switch scalar fields in the figure?" → Built-in field switcher in HTML figures
-
----
-
-## Format Support Details by Use Case
-
-### Case Study 1: OpenFOAM CFD Results
-**Format:** `.foam` (reconstructed case)  
-**Time-series:** YES — All timesteps at `postProcessing/` automatically detected  
-**Scalar fields:** YES — U, p, T, etc. available for live field switching  
-**Animation:** YES — Play button triggers timestep stepping  
-**Decimation:** YES — Auto-applied if surface > 150k faces  
-**Best practice:** Use reconstructed case (not decomposed processor* directories)
-
-### Case Study 2: FEA Results from Abaqus
-**Format:** `.exo` (export to Exodus II from Abaqus CAE)  
-**Time-series:** YES — Solution timesteps exported  
-**Scalar fields:** YES — Nodal stresses, strains, displacements  
-**Animation:** YES — Deformation field over time  
-**Limitation:** `.odb` output databases not supported; must export to `.exo` first  
-**Best practice:** Use Exodus II; consider CGNS as alternative
-
-### Case Study 3: Generic VTK Time-Series
-**Format:** `.vtk.series` (JSON index) or `.pvd` (ParaView collection)  
-**Files:** Multiple individual `.vtk` files + JSON metadata  
-**Time-series:** YES — Files indexed by time value  
-**Scalar fields:** YES — Per-file arrays preserved  
-**Best practice:** `.pvd` is more portable; `.vtk.series` useful for non-standard solvers
-
-### Case Study 4: Static Geometry
-**Format:** `.stl`, `.obj`, or `.ply`  
-**Time-series:** NO — Single static mesh  
-**Scalar fields:** VERY LIMITED — No field animation  
-**Use case:** CAD geometry, 3D models, reference meshes  
-**Best practice:** Use `.ply` if geometry has vertex attributes; otherwise any format is fine
-
-### Case Study 5: Interactive Plots
-**Format:** `.json` (Plotly Figure Object)  
-**Time-series:** CONDITIONAL — Only if Plotly figure contains frame/animation data  
-**Scalar fields:** N/A — Chart format  
-**Use case:** Time-series graphs, parameter studies, statistical plots  
-**Best practice:** Export from Plotly as JSON; embed via `4d-graph` shortcode
-
----
-
-## Known Limitations & Workarounds
-
-| Issue | Formats Affected | Workaround |
-|-------|------------------|-----------|
-| Large mesh > 150k faces | All formats | Decimation auto-applied; configure with `decimate="0.5"` (keep 50%) |
-| XDMF missing `.h5` file | `.xdmf`, `.xmf` | Ensure HDF5 companion file is co-located in same directory |
-| Abaqus `.odb` not supported | `.odb` | Export to `.exo` (Exodus II) from Abaqus CAE first |
-| Binary PLY big-endian | `.ply` (binary_be) | Unsupported; convert to ASCII or binary_little_endian first |
-| `.h5` conflicts with FLUENT | `.h5` | Use `.hdf5` extension for generic HDF5; `.h5` reserved for FLUENT CFF |
-| No STEP/IGES CAD support | `.step`, `.iges`, `.sat` | No native CAD kernel; workaround: convert to `.obj` or `.stl` in CAD tool |
-
----
-
-## Environment Setup for Agent Tasks
-
-Agents should verify the user's environment has:
+Everything goes through one command, `fourdpapers`. Each subcommand prints
+exactly one JSON object on stdout; progress goes to stderr. `"ok": false`
+comes with `"error"` and exit status 1; a malformed command line exits 2.
 
 ```bash
-# Core (always present)
-pip install pyvista[jupyter]==0.47.3
-pip install vtk==9.6.1
-pip install plotly>=5.0.0
-
-# Included by requirements.txt; install explicitly in custom Python environments
-pip install meshio==5.3.5
-
-# For PDF export (PNG rasterization)
-pip install weasyprint>=60.0
+fourdpapers inspect examples/niederer/data/niederer/niederer.vtk.series --all-steps
 ```
 
-If a format fails to load, check:
-1. File extension matches documented format
-2. Dependencies installed (the official image includes meshio for `.med`/`.msh`/`.inp`; custom environments may not)
-3. File size < 5GB (dashboard upload limit)
-4. XDMF files have co-located `.h5` companion
+Steps, time values, the mesh at one step, and every field with its
+association, component count and value range.
 
----
+```bash
+fourdpapers snapshot examples/niederer/data/niederer/niederer.vtk.series --field Vm --time last -o /tmp/vm.png
+```
 
-## Cross-Domain Format Mapping
+One 900x600 PNG to look at. The result names the step, the colour range and
+the camera used. Pass that camera back, changed, with `--camera '<json>'` (or
+`--camera @file.json`, or a preset: `iso`, `xy`, `xz`, `yz`, `-xy`, `-xz`,
+`-yz`). `--html out.html` also writes the interactive figure. Nothing else is
+written and no project is needed.
 
-**"I have data in Format X. How do I get it into 4Dpapers?"**
+```bash
+fourdpapers init my-paper
+```
 
-| Source Format | Recommended Target | Tools | Effort |
-|---------------|-------------------|-------|--------|
-| ANSYS Fluent (`.cas`, `.dat`) | `.case` (EnSight export) | ANSYS CAE | Low |
-| ANSYS Mechanical (`.rst`) | `.exo` (Exodus export) | ANSYS CAE | Low |
-| OpenVDB (VFX) | `.vtu` (OpenVDB→VTK) | ParaView | Medium |
-| ASCII XYZ points | `.ply` or `.json` (custom script) | Python/NumPy | Medium |
-| Salome (internal format) | `.med` (native export) | Salome CAE | Low |
-| Gmsh native | `.msh` (native export) | Gmsh | Low |
-| ParaView state (`.pvsm`) | `.pvd` or `.vtu` (batch export) | ParaView CLI | Medium |
-| VisIt (`.silo`) | `.vtk` (VisIt export) | VisIt | Medium |
-| STL/OBJ CAD | Use directly (`.stl`, `.obj`) | Any CAD tool | Low |
+Makes a directory a workspace: `_quarto.yml`, `state/`, `_output/`, links to
+this installation's Quarto extension and render profiles, and a starter paper
+if the directory was empty (`--no-starter` to skip it). Safe to repeat; it
+never overwrites a file.
 
----
+```bash
+fourdpapers validate my-paper/main.qmd
+```
 
-## API Contracts for Format Handling
+Parses the paper and everything it includes, opens the data, and reports
+problems with file and line: `missing-source`, `unknown-field`,
+`unknown-shortcut`, `duplicate-id`, `unreadable-source`, `project` (not wired
+to the extension). Warnings: unknown shortcodes and attributes
+(`shortcode`), `time-out-of-range`. `--no-data` skips opening data.
 
-For agents implementing format support or uploading data via API:
+```bash
+fourdpapers render my-paper/main.qmd --to html
+fourdpapers render my-paper/main.qmd --to pdf
+```
 
-**POST /upload/finish** (format=figure, OpenFOAM-only dashboard flow)
-- Input: `.foam` case folder (symlinked into `data/`)
-- Output: Ready-to-use `{{< 4d-image >}}` shortcode
-- Example: `{"status": "ok", "shortcode": "{{< 4d-image id=\"fig-1\" src=\"data/case\" field=\"U\" >}}"}`
+`html` is one self-contained file (`_output/<stem>-standalone.html`) with every
+figure live inside it. `pdf` goes through LaTeX and uses each figure's static
+twin. `-o FILE` copies the result. `--ignore-ui-state` renders what the paper
+says, not what was last selected in a browser (section 5). A failed build
+returns the tail of the Quarto log in `"log"`.
 
-**POST /upload/finish** (format=file)
-- Input: Any supported file (`.stl`, `.vtu`, `.json`, etc.)
-- Output: `{{< include ... >}}` shortcode reference
-- Example: `{"status": "ok", "src": "data/model.stl"}`
+```bash
+fourdpapers state show niederer-slab --project my-paper
+fourdpapers state set-camera niederer-slab --project my-paper --camera '{"position":[0.01,0.0015,0.06],"focal_point":[0.01,0.0015,0.0035],"view_up":[0,1,0]}'
+fourdpapers state list --project my-paper
+fourdpapers state clear niederer-slab --project my-paper
+```
 
-**GET /api/shortcuts/resolve?src=@name/path**
-- Resolves `@shortcut` syntax to absolute filesystem path
-- Used by pre-render hook to locate remote data
+Saved cameras and field/time selections, and (`shows`) what the last build of
+a figure actually displays: field, step, time, colour ranges.
 
----
+```bash
+fourdpapers serve --workspace my-paper --port 5006
+```
 
-## Shortcuts & Data Location Best Practices
+The browser dashboard (section 7). Loopback only unless configured otherwise.
 
-**For agents helping users organize data:**
+A complete session, as run for this document on a copy of
+`examples/niederer`: `init`, `validate` (4 figures, no errors), `render --to
+html` (26 MB, 8 s), `render --to pdf` (11 MB, 8 s), `snapshot`.
 
-1. **Local data** → `data/` subdirectory (relative paths work in shortcodes)
-2. **Remote HPC data** → Define in `_shortcuts.yml`:
-   ```yaml
-   shortcuts:
-     hpc_data:
-       path: /mnt/hpc/projects/myproject
-       description: HPC cluster data
-   ```
-   Then use: `src="@hpc_data/simulation_run_123/case.foam"`
+## 2. Install
 
-3. **External URLs** → Not supported directly; download and stage locally first
+```bash
+python3 -m venv venv
+venv/bin/pip install -e .
+```
 
----
+Editable on purpose: the library finds the Quarto extension next to its own
+source (`_extensions/4dpaper`). Python 3.11 or newer. Also needed on `PATH`:
+[Quarto](https://quarto.org) 1.8.27 (the version CI and the image pin), and
+`lualatex` for PDF. The Docker image has all of it (section 8).
 
-## Debugging Format Issues (Agent Troubleshooting)
+## 3. Data
 
-**"File uploaded but figure doesn't render"**
-- Check browser console for loader errors
-- Verify field name in `field=""` attribute matches available fields
-- Check `_output/` directory for compile log
-- Try simpler format first (`.vtu` instead of custom `.case`)
+`fourdpapers.readers.open_dataset(path)` returns a `Dataset`: `time_steps`,
+`n_steps`, `mesh(step)`, `fields(step=None)`, `field_range(field, steps=None)`,
+`close()`. Reading is lazy with a small cache. Errors are `ReaderError`
+(`UnsupportedFormat` for an unknown suffix).
 
-**"Fields don't appear in field switcher"**
-- Confirm `fields="U,p,T"` attribute is set
-- Check scalar arrays are point data (not cell data); cell data auto-converted
-- Verify field names match exactly (case-sensitive)
+| Family | Suffixes | Time steps |
+|---|---|---|
+| VTK files | `.vtk .vtu .vtp .vti .vtr .vts .vtm .pvtu .pvtp .pvti .pvtr .pvts` | one |
+| Series | `.series` (JSON index), `.pvd`, a directory of mesh files | many |
+| OpenFOAM | `.foam`, `.openfoam` marker in the case directory | many |
+| XDMF | `.xdmf`, `.xmf` (HDF5 beside it) | many |
+| Exodus | `.exo .e .ex2` | many |
+| CGNS, EnSight | `.cgns`, `.case` | many |
+| Surfaces | `.stl .obj .ply .ply.gz` | one |
+| meshio | `.msh .med .inp` | one |
+| Point cloud | `.hdf5` (dataset `points`, plus per-point datasets) | one |
 
-**"Mesh looks decimated/simplified**
-- Expected behavior for > 150k face meshes
-- Override with `decimate="none"` to disable (may cause performance issues)
-- Or use `decimate="0.5"` to keep 50% of faces
+Tested against real files in this repository: VTK files, series, PVD,
+directories, XDMF, STL/OBJ/PLY, Gmsh, MED, HDF5, and small hand-built
+OpenFOAM, CGNS and Exodus cases. No large real-world OpenFOAM, Exodus, CGNS or
+EnSight case is in the test suite.
 
-**"Camera doesn't persist across renders"**
-- Camera state saved to `state/camera_<id>.json`
-- Delete this file to reset to default isometric view
-- Check PNG export has correct camera in `state/figures/<id>.png`
+Things that will surprise you:
+
+- A decomposed OpenFOAM case is read in place. If the top level also holds
+  reconstructed data with at least as many times, that is read instead.
+  Collated `processorsN/` data is refused: run `reconstructPar`.
+- Point values of a decomposed case match the reconstructed read, except at
+  points that sit on both a processor seam and a fixed-value boundary patch.
+- A malformed file can still crash VTK's own reader (XDMF, EnSight, binary
+  PLY). Read untrusted data in a child process; `fourdpapers inspect` is one.
+- A vector field is measured by magnitude everywhere: ranges, colours.
+
+## 4. Shortcodes
+
+Written in `.qmd` files. Shortcodes inside fenced code, inline code, HTML
+comments and the escaped form `{{{< ... >}}}` are ignored. `id` must match
+`[A-Za-z0-9_-]+` and be unique in the paper.
+
+```markdown
+{{< 4d-image id="slab" src="data/niederer/niederer.vtk.series" field="Vm" fields="Vm,activationTime" time="last" caption="Activation" >}}
+```
+
+| Shortcode | What it makes | Attributes (besides `id`, `caption`, `height`) |
+|---|---|---|
+| `4d-image` | one live figure | `src`, `field`, `fields`, `time`, `style`, `decimate`, `stride` |
+| `4d-panel` | grid of live figures | `layout` (`COLSxROWS`), `camera` (`independent` or `sync`); per cell `srcN idN fieldN fieldsN timeN styleN decimateN strideN` |
+| `4d-timeseries` | one row of frames of one source, cameras synced | `src`, `field`, `steps` (default 4) or `times` (`"0,2,last"`), `style`, `decimate` |
+| `4d-multi-image` | several sources in one scene | `time`, `stride`, `style`; per source `srcN fieldN fieldsN cmapN decimateN line_widthN colorbarN opacityN` |
+| `4d-video` | MP4 of the timeline | `src`, `field`, `time`, `fps` (default 10), `stride` |
+| `4d-graph` | Plotly figure from JSON | `src` |
+| `4d-graph-panel` | grid of Plotly figures | `layout`, `ncols`, `gap`; per cell `srcN idN capN altN` |
+| `4d-subimages` | grid of ordinary images | `layout`, `ncols`, `gap`; per cell `srcN capN altN` |
+
+- `src`: a path relative to the project, an absolute path, or `@name/sub/path`
+  with `name` defined in `_shortcuts.yml` (`shortcuts: {name: {path: /data}}`).
+- `time`: `first`, `mid` (default), `last`, or a step index (clamped).
+- `fields`: the fields the viewer can switch between. `stride`: use every nth
+  step in the timeline.
+- `decimate`: `auto` (default: reduce to 150,000 triangles when larger),
+  `none`, or the fraction of faces to remove (`"0.8"`).
+- `style`: a name from `_4dpaper_styles.yml` (`styles: {dark: {background,
+  axis_color, cmap, fields: {U: viridis}}}`, plus `defaults:`).
+- A panel cell without `idN` is skipped with a warning.
+- The colour range of a field is the reader's range over every `stride`-th
+  step of the source, so every figure of one source reads on one scale.
+- An interactive figure animates values on fixed geometry. A mesh that moves
+  between steps is drawn correctly by `4d-video` and in PDF, not in HTML.
+- A figure embeds at most 5 to 20 timeline frames depending on mesh size, and
+  always the first, the last and the one it opens on.
+
+## 5. What a render writes, and what it reads back
+
+In the project directory:
+
+| Path | Written by | Meaning |
+|---|---|---|
+| `state/figures/<id>.html` | render | the interactive figure |
+| `state/figures/<id>.png`, `.pdf` | render | static twin (the `.pdf` is what LaTeX includes) |
+| `state/figures/<id>.meta.json` | render | `fingerprint`, and `shows`: field, step, time, steps, ranges |
+| `state/figures/<panel>.manifest.json` | render | sub-figure ids and grid of a panel or time series |
+| `state/figures/<id>-video.mp4`, `-video.html`, `-frame.png`, `-preview.html` | render | a `4d-video` |
+| `state/camera_<id>.json` | browser, `state set-camera` | camera a figure is rendered with |
+| `state/field_<id>.json` | browser, `state set-field` | field and step a figure opens on |
+| `state/camera_<id>_lock.json` | browser | camera lock |
+| `_output/` | Quarto | `<stem>.html` (preview), `<stem>-paperview.html`, `<stem>-standalone.html`, `<stem>.pdf` |
+| `.cache/decimation/` | render | decimated surfaces, capped at 256 MB |
+
+**Saved selections override the paper.** If `state/field_<id>.json` exists,
+its field and step win over the shortcode's `field` and `time`, with a
+`WARNING` in the log. That is how a choice made in the live figure reaches the
+PDF. `FOURD_IGNORE_UI_STATE=1` (or `render --ignore-ui-state`) makes the
+shortcode win; saved cameras still apply. Frames of a `4d-timeseries` never
+take a saved step. A saved field the data lacks falls back to the shortcode's.
+
+**Cache.** A figure is rebuilt when its fingerprint changes: shortcode
+attributes, resolved field and time, style, the name, size and modification
+time of every file behind the source (series members, a whole OpenFOAM case),
+its saved camera, the generator code, the pyvista and vtk versions. Delete
+`state/figures/` to force everything. A figure whose source is missing is kept
+if it was built before (a paper checked out without its data still renders).
+
+**Failure.** Any figure that cannot be generated fails the render (exit 1)
+after the others were attempted; the log names the figure, file and line.
+
+## 6. Layout of the code
+
+```
+fourdpapers/               the library
+  cli.py                   the fourdpapers command
+  readers/                 open_dataset; one module per format family
+  figures/                 parser.py (shortcodes), view.py (what a figure shows:
+                           resolve_view), render.py (HTML, PNG, panels, video),
+                           build.py (the pre-render hook's main), graph.py,
+                           assets/figure-controls.js
+  publish/                 publish(project, target, fmt, csl, log): Quarto run,
+                           output checks; templates.py (styled HTML export)
+  signing.py               sign and verify exported HTML (Ed25519)
+  project.py               Project: every path of a workspace
+  figure_state.py          FigureState: saved cameras and selections
+  workspace.py             which files the server may list, read, write
+  scaffold.py              init_workspace
+_extensions/4dpaper/       the Quarto extension: shortcodes.lua (embeds the
+                           figures), assets/relay.js (figure frames to server),
+                           and thin hook scripts that run the library
+dashboard/                 the Tornado server and its static frontend
+tests/                     pytest; tests/js run under Node; tests/e2e drive a browser
+```
+
+Rules that hold across the code:
+
+- `resolve_view` is the only place that decides a figure's step and colour
+  range. HTML, PNG, video and panels all draw what it returns.
+- The library does not import `dashboard`.
+- A project's `_extensions/4dpaper` must be this installation's own (a link
+  made by `init`); the hooks refuse to run from a copy.
+- Paths come from `Project`, at call time, never from module globals.
+
+## 7. The server
+
+`fourdpapers serve` (or `python serve.py`) binds `127.0.0.1` by default.
+
+- No key: every route is open to whoever can connect, so it starts keyless
+  only on loopback (or with `FOURD_ALLOW_INSECURE=1`).
+- `FOURD_API_KEY`: sent as `X-API-Key`. **Whoever holds it can write `.qmd`
+  files and render them, and rendering runs code. It is a shell-equivalent
+  credential.**
+- Every request passes one gate: Host allow-list, same-origin for
+  state-changing methods, key, `Content-Type: application/json`. Requests with
+  no `Origin` header (curl, agents) are allowed.
+
+| Route | |
+|---|---|
+| `GET /api/health` | readiness, public |
+| `GET /api/files`, `GET/POST /api/file` | workspace tree, read and write one text file |
+| `POST /api/compile` | `{"format": "interactive" \| "paperview", "target"?, "files"?}`: build a preview under `/output/` |
+| `GET /api/compile/status` | `{job, state, format, log}` |
+| `POST /api/export` | `{"format": "pdf" \| "html"}`: the file as the response body |
+| `POST /api/export-with-template`, `GET /api/export-templates` | styled standalone HTML |
+| `POST /camera/<id>`, `GET/POST /camera-lock/<id>`, `GET/POST /field/<id>` | figure state |
+| `POST /upload/file`, `POST /upload/finish` | stage files, then install them under `data/` |
+| `GET/POST /api/shortcuts`, `DELETE /api/shortcuts/<name>` | `_shortcuts.yml` |
+| `POST /api/verify` | body is the HTML (`text/html`): signature check |
+| `GET /api/providers`, `POST /api/ai/chat`, `GET /api/agents` | optional AI sidebar |
+| `GET /output/...`, `GET /state/figures/...` | build output and figure files |
+
+Errors are `{"error": "..."}`. A document that fails to build is 422 with the
+log; a missing Quarto is 503.
+
+The API never serves or writes: dotfiles, key material (`.pem .key .crt .cert
+.p12 .pfx`), `_shortcuts.yml`, `AGENTS.md`, `CLAUDE.md`, `agents.yaml`,
+`_extensions/`, `dashboard/`, `scripts/`, `tests/`, `venv/`, `*_files/`, and
+runtime state outside `state/figures/`. It never writes `_quarto*.yml`,
+`_extension.yml`, `state/` or `_output/`.
+
+Environment (all optional): `PORT`, `PROJECT_ROOT`, `FOURD_BIND_ADDRESS`,
+`FOURD_API_KEY`, `FOURD_ALLOW_INSECURE`, `FOURD_ALLOWED_ORIGIN`,
+`FOURD_ALLOWED_HOSTS`, `FOURD_TRUSTED_PROXIES`, `FOURD_MAX_UPLOAD_MB`,
+`FOURD_BUILD_RATE_PER_MINUTE`, `FOURD_CHAT_RATE_PER_MINUTE`,
+`FOURD_PDF_ALLOW_REMOTE`, `FOURD_SIGNING_PRIVATE_KEY_PATH`,
+`FOURD_SIGNING_PUBLIC_KEY_PATH`, `FOURD_SIGNING_KEY_ID`, `OPENAI_API_KEY`,
+`ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OLLAMA_URL`, `FOURD_EXPOSE_AGENTS`,
+`FOURD_IGNORE_UI_STATE`. The server's key, the provider keys and the signing
+variables are not passed to the documents it renders.
+
+## 8. Docker
+
+```bash
+docker build -t 4dpapers-local .
+tests/e2e/smoke_deployment.sh
+```
+
+The smoke test builds the image, starts it with a key as an unprivileged
+user, compiles the starter paper, exports a PDF and checks protected routes.
+`docker compose up` publishes on `127.0.0.1:5006` with `./workspace` mounted
+at `/workspace`; `FOURD_WORKSPACE=/path` mounts another directory. The
+entrypoint runs `fourdpapers init /workspace`, then `fourdpapers serve`.
+Deployment behind TLS: `docs/docker-deployment.md`.
+
+## 9. Working on the code
+
+```bash
+PYVISTA_OFF_SCREEN=true venv/bin/python -m pytest -q -p no:cacheprovider
+venv/bin/ruff check fourdpapers dashboard
+```
+
+- The suite needs Quarto, Node, Lua 5.4 and, for PDF tests, `lualatex`;
+  browser tests use Chrome or Playwright's Chromium and skip without one.
+- Tests execute real code: no assertions on source text, no mock-only tests.
+  A bug fix comes with a test that fails without it.
+- Tests never write into this repository's own `state/`, `_output/` or
+  `.cache/`; they use temporary workspaces.
+- After editing any file under `dashboard/static/`, run
+  `venv/bin/python tests/test_frontend_assets.py stamp`.
+- Code must run on Python 3.11 (the image and CI).
+- History and open issues of the 2026 restructuring: `docs/refactor/`.
+
+## 10. Writing papers as an agent
+
+A paper is a `.qmd` at the project root; long papers `{{< include
+sections/x.qmd >}}` their parts. To add a figure: `inspect` the data, take a
+`snapshot` and look at it, write the shortcode with a field that `inspect`
+listed, `validate`, `render`. To fix a view, `snapshot` with a camera until it
+is right, then `state set-camera <id>` with that camera and render again.
+Do not edit files under `state/figures/` or `_output/`; they are rebuilt.

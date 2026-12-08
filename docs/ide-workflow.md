@@ -51,7 +51,7 @@ Use the IDE agent for:
 Use Docker for runtime checks:
 
 ```bash
-docker compose exec 4dpapers quarto render main.qmd --to html
+docker compose exec 4dpapers fourdpapers render /workspace/main.qmd --to html
 docker compose logs -f 4dpapers
 docker compose ps
 ```
