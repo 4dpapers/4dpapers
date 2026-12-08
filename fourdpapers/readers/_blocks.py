@@ -16,14 +16,15 @@ def leaves(block: pv.DataSet | pv.MultiBlock | None) -> Iterator[pv.DataSet]:
         yield block
 
 
-def combine(blocks: pv.MultiBlock | Iterable[pv.DataSet]) -> pv.DataSet | None:
+def combine(blocks: pv.MultiBlock | Iterable[pv.DataSet | pv.MultiBlock]) -> pv.DataSet | None:
     """Append blocks into one dataset, keeping every array of every block.
 
     VTK's append drops any array that is not present on all inputs. Blocks
     that lack an array get it NaN-filled instead, so a part's data is never
     lost silently. Coincident points of different blocks are not merged.
     """
-    parts = list(leaves(blocks) if isinstance(blocks, pv.MultiBlock) else blocks)
+    items = [blocks] if isinstance(blocks, pv.MultiBlock) else blocks
+    parts = [leaf for item in items for leaf in leaves(item)]  # members may be multi-blocks themselves
     if not parts:
         return None
     if len(parts) == 1:

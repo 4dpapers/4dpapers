@@ -10,8 +10,9 @@ from typing import Literal, NamedTuple
 
 import numpy as np
 import pyvista as pv
+from vtkmodules.util.numpy_support import vtk_to_numpy
 
-from ._blocks import combine
+from ._blocks import combine, leaves
 
 DEFAULT_CACHE_SIZE = 4
 
@@ -40,7 +41,11 @@ class Dataset(ABC):
 
     * `mesh(step)` raises `IndexError` for any step outside
       `range(n_steps)`, negative ones included, and `ReaderError` for a step
-      that cannot be read or holds no points.
+      that cannot be read, holds no points, or has a cell naming a point it
+      lacks.
+    * A mesh shares no arrays with the reader or with other steps, so
+      editing it in place changes only that cached object, never another
+      step or a re-read after it was dropped.
     * At most `cache_size` meshes are kept (least recently used is dropped;
       `None` keeps all). While a step is cached, `mesh(step)` returns the
       same object.
@@ -192,6 +197,7 @@ class Dataset(ABC):
         # SystemExit: meshio calls sys.exit() on files it cannot parse.
         except (Exception, SystemExit) as exc:
             raise ReaderError(f"{self.path}: cannot read step {step}: {exc}") from exc
+        check_connectivity(raw, self.path)
         mesh = combine(raw) if isinstance(raw, pv.MultiBlock) else raw
         if mesh is None or mesh.n_points <= 0:
             raise ReaderError(f"{self.path}: step {step} contains no points")
@@ -209,6 +215,27 @@ class Dataset(ABC):
         if step not in self._names:
             self._peek(step)
         return self._names[step]
+
+
+def check_connectivity(block: pv.DataSet | pv.MultiBlock | None, source: Path) -> None:
+    """Raise `ReaderError` if a cell names a point its mesh does not have.
+
+    Most VTK readers store connectivity unchecked, and `extract_surface`
+    then reads past the end of the points array. Merging meshes first would
+    hide the problem, so parts are checked before they are combined.
+    """
+    for mesh in leaves(block):
+        if isinstance(mesh, pv.UnstructuredGrid):
+            # Polyhedra keep their faces apart from the cell connectivity.
+            arrays = [mesh.GetCells(), mesh.GetPolyhedronFaces()]
+        elif isinstance(mesh, pv.PolyData):
+            arrays = [mesh.GetVerts(), mesh.GetLines(), mesh.GetPolys(), mesh.GetStrips()]
+        else:
+            continue
+        for cells in arrays:
+            ids = vtk_to_numpy(cells.GetConnectivityArray()) if cells is not None else ()
+            if len(ids) and (ids.min() < 0 or ids.max() >= mesh.n_points):
+                raise ReaderError(f"{source}: a cell refers to a point that does not exist ({mesh.n_points} points)")
 
 
 def _array_range(mesh: pv.DataSet, field: str, where: Association) -> tuple[float, float] | None:

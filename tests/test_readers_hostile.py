@@ -32,6 +32,35 @@ XDMF_TOPOLOGY = (
     "<Topology TopologyType='Tetrahedron' NumberOfElements='1'>"
     "<DataItem Dimensions='1 4' Format='XML'>0 1 2 3</DataItem></Topology>"
 )
+
+VTK_HEADER = "# vtk DataFile Version 3.0\nbad connectivity\nASCII\n"
+VTK_POINTS = "POINTS 4 float\n0 0 0\n1 0 0\n0 1 0\n0 0 1\n"
+VTK_TETRA = "CELL_TYPES 1\n10\n"
+
+
+def _xml_grid(flavour: str, connectivity: str) -> str:
+    """A one-tetrahedron .vtu or one-triangle .vtp whose connectivity is `connectivity`."""
+    points = (
+        '<Points><DataArray type="Float32" NumberOfComponents="3" format="ascii">'
+        "0 0 0 1 0 0 0 1 0 0 0 1</DataArray></Points>"
+    )
+    cells = (
+        f'<DataArray type="Int64" Name="connectivity" format="ascii">{connectivity}</DataArray>'
+        '<DataArray type="Int64" Name="offsets" format="ascii">3</DataArray>'
+    )
+    if flavour == "UnstructuredGrid":
+        cells += '<DataArray type="UInt8" Name="types" format="ascii">5</DataArray>'
+        body = f"{points}<Cells>{cells}</Cells>"
+        counts = 'NumberOfPoints="4" NumberOfCells="1"'
+    else:
+        body = f"{points}<Polys>{cells}</Polys>"
+        counts = 'NumberOfPoints="4" NumberOfVerts="0" NumberOfLines="0" NumberOfStrips="0" NumberOfPolys="1"'
+    return (
+        f'<VTKFile type="{flavour}" version="1.0" byte_order="LittleEndian">'
+        f"<{flavour}><Piece {counts}>{body}</Piece></{flavour}></VTKFile>"
+    )
+
+
 PLY_HUGE = (
     "ply\nformat ascii 1.0\nelement vertex 400000000000\n"
     "property float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n"
@@ -49,6 +78,24 @@ KILLERS = {
     "xdmf-wrong-root.xdmf": f"<Foo><Domain><Grid Name='g'>{XDMF_GEOMETRY}{XDMF_TOPOLOGY}</Grid></Domain></Foo>",
     "ply-huge-vertex-count.ply": PLY_HUGE,
     "gmsh-garbage.msh": "nope",
+    # A cell naming a point the mesh lacks loads fine and then crashes extract_surface().
+    "cell-past-the-last-point.vtk": (
+        VTK_HEADER + "DATASET UNSTRUCTURED_GRID\n" + VTK_POINTS + "CELLS 1 5\n4 0 1 2 9\n" + VTK_TETRA
+    ),
+    "polygon-past-the-last-point.vtk": (
+        VTK_HEADER + "DATASET POLYDATA\n" + VTK_POINTS + "POLYGONS 1 4\n3 0 1 7\n"
+    ),
+    "negative-point-index.vtk": (
+        VTK_HEADER + "DATASET UNSTRUCTURED_GRID\n" + VTK_POINTS + "CELLS 1 5\n4 0 1 2 -3\n" + VTK_TETRA
+    ),
+    "cell-past-the-last-point.vtu": _xml_grid("UnstructuredGrid", "0 1 9"),
+    "negative-point-index.vtu": _xml_grid("UnstructuredGrid", "0 1 -1"),
+    "polygon-past-the-last-point.vtp": _xml_grid("PolyData", "0 1 4000"),
+    "cell-past-the-last-point.xdmf": (
+        "<Xdmf><Domain><Grid Name='g'>" + XDMF_GEOMETRY
+        + "<Topology TopologyType='Tetrahedron' NumberOfElements='1'>"
+        "<DataItem Dimensions='1 4' Format='XML'>0 1 2 9</DataItem></Topology></Grid></Domain></Xdmf>"
+    ),
 }
 
 

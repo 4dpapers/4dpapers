@@ -57,7 +57,10 @@ class PipelineDataset(Dataset):
         else:
             _run(algorithm.Update)
         output = pv.wrap(algorithm.GetOutputDataObject(0))
-        return self._select(output) if self._select is not None else output
+        mesh = self._select(output) if self._select is not None else output
+        # The reader owns its output and may share arrays (the points of a static mesh)
+        # between steps and re-reads; the caller gets a mesh of its own to edit.
+        return None if mesh is None else mesh.copy(deep=True)
 
     def _release(self) -> None:
         self._algorithm = None

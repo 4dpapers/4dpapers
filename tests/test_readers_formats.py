@@ -51,6 +51,7 @@ def step_values(ds) -> list[float]:
         ("garbage.vtu", b"\x00\x01garbage not xml"),
         ("garbage.vtp", b"\x00\x01garbage not xml"),
         ("garbage.vtk", b"hello world\n"),
+        *((f"garbage.{kind}", b"\x00\x01garbage not xml") for kind in ("vti", "vtr", "vts", "vtm", "pvtu", "pvti", "pvtr", "pvtp", "pvts")),
         ("empty.stl", b"solid\nendsolid\n"),
         ("garbage.stl", b"\x00\x01garbage"),
         ("garbage.obj", b"this is not an obj\n"),
@@ -256,8 +257,16 @@ def test_series_entry_in_a_subdirectory_is_allowed(tmp_path):
         {"files": [{"name": "f0.vtu", "time": None}]},
         {"files": [{"name": 3, "time": 0}]},
         {"files": [{"name": "f0.vtu", "time": 0}, {"name": "gone.vtu", "time": 1}]},
+        "[" * 100_000 + "]" * 100_000,
+        '{"files": ' + "[" * 100_000 + "]" * 100_000 + "}",
+        '{"files": [{"name": "f0.vtu", "time": ' + "9" * 400 + "}]}",
+        '{"files": [{"name": "f0.vtu", "time": "' + "9" * 400 + '"}]}',
     ],
-    ids=["bad-json", "list", "no-files", "empty-files", "files-not-list", "no-time", "no-name", "entry-not-object", "time-not-number", "time-null", "name-not-string", "missing-frame"],
+    ids=[
+        "bad-json", "list", "no-files", "empty-files", "files-not-list", "no-time", "no-name", "entry-not-object",
+        "time-not-number", "time-null", "name-not-string", "missing-frame",
+        "nested-top-level", "nested-files", "time-too-big-for-a-float", "time-string-too-big-for-a-float",
+    ],
 )
 def test_malformed_series_index_raises_reader_error(frames, payload):
     series = _series(frames, payload)
@@ -559,3 +568,232 @@ def test_hdf5_points_group_is_not_a_dataset(tmp_path):
         handle.create_group("points")
     with pytest.raises(ReaderError, match="points"), open_dataset(path) as ds:
         ds.mesh(0)
+
+
+# ── VTK XML flavours beyond .vtu/.vtp ──────────────────────────────────────
+
+PVT_PIECES = {"pvtu": ("UnstructuredGrid", "vtu"), "pvtp": ("PolyData", "vtp")}
+XML_KINDS = ["vti", "vts", "vtr", "vtm", "pvtu", "pvtp", "pvts", "pvti", "pvtr"]
+
+
+def _grid27() -> pv.ImageData:
+    image = pv.ImageData(dimensions=(3, 3, 3))
+    image.point_data["v"] = np.arange(27.0)
+    return image
+
+
+def _xml_member(kind: str, directory: Path) -> tuple[Path, int]:
+    """One file of VTK XML flavour `kind` with a `v` point field, and its point count."""
+    from vtkmodules import vtkIOParallelXML as parallel
+
+    path = directory / f"member.{kind}"
+    image = _grid27()
+    if kind in PVT_PIECES:
+        # Two pieces written by hand: unlike VTK's writers this has a known point count.
+        flavour, suffix = PVT_PIECES[kind]
+        piece = hexahedron() if kind == "pvtu" else pv.Triangle()
+        n_points = 2 * piece.n_points
+        piece.point_data["v"] = np.arange(float(piece.n_points))
+        sources = []
+        for number in range(2):
+            piece.save(str(directory / f"piece{number}.{suffix}"))
+            sources.append(f'<Piece Source="piece{number}.{suffix}"/>')
+        path.write_text(
+            f'<?xml version="1.0"?><VTKFile type="P{flavour}" version="0.1" byte_order="LittleEndian">'
+            f'<P{flavour} GhostLevel="0"><PPointData><PDataArray type="Float64" Name="v"/></PPointData>'
+            f'<PPoints><PDataArray type="Float32" NumberOfComponents="3"/></PPoints>{"".join(sources)}</P{flavour}></VTKFile>'
+        )
+        return path, n_points
+    if kind == "vtm":
+        pv.MultiBlock([image.cast_to_structured_grid()]).save(str(path))
+    elif kind in ("vti", "vts", "vtr"):
+        {"vti": lambda: image, "vts": image.cast_to_structured_grid, "vtr": image.cast_to_rectilinear_grid}[kind]().save(str(path))
+    else:
+        data, writer_class = {
+            "pvts": (image.cast_to_structured_grid(), parallel.vtkXMLPStructuredGridWriter),
+            "pvti": (image, parallel.vtkXMLPImageDataWriter),
+            "pvtr": (image.cast_to_rectilinear_grid(), parallel.vtkXMLPRectilinearGridWriter),
+        }[kind]
+        writer = writer_class()
+        writer.SetFileName(str(path))
+        writer.SetInputData(data)
+        writer.SetNumberOfPieces(2)
+        writer.SetStartPiece(0)
+        writer.SetEndPiece(1)
+        assert writer.Write()
+    return path, 27
+
+
+@pytest.mark.parametrize("kind", XML_KINDS)
+def test_vtk_xml_flavours_open_as_a_single_file(tmp_path, kind):
+    path, n_points = _xml_member(kind, tmp_path)
+    with open_dataset(path) as ds:
+        mesh = ds.mesh(0)
+        assert ds.n_steps == 1
+        assert mesh.n_points == n_points
+        assert "v" in ds.fields(0).point
+        assert mesh.extract_surface(algorithm="dataset_surface").n_cells > 0
+
+
+@pytest.mark.parametrize("kind", XML_KINDS)
+def test_vtk_xml_flavours_are_series_and_pvd_members(tmp_path, kind):
+    path, n_points = _xml_member(kind, tmp_path)
+    series = _series(tmp_path, {"files": [{"name": path.name, "time": 0}, {"name": path.name, "time": 1}]})
+    pvd = _pvd(tmp_path, [(0.0, 0, path.name), (1.0, 0, path.name)])
+    for index in (series, pvd):
+        with open_dataset(index) as ds:
+            assert ds.n_steps == 2
+            assert [ds.mesh(i).n_points for i in range(2)] == [n_points, n_points]
+            assert all("v" in ds.fields(i).point for i in range(2))
+
+
+@pytest.mark.parametrize("kind", ["vti", "vts", "vtr"])
+def test_directory_of_structured_xml_files_is_a_series(tmp_path, kind):
+    for step in range(2):
+        shutil.copy(_xml_member(kind, tmp_path)[0], tmp_path / f"step{step}.{kind}")
+    (tmp_path / f"member.{kind}").unlink()
+    with open_dataset(tmp_path) as ds:
+        assert [ds.mesh(i).n_points for i in range(ds.n_steps)] == [27, 27]
+
+
+def test_pvd_parts_may_mix_composite_and_plain_members(tmp_path):
+    vtm, n_block = _xml_member("vtm", tmp_path)
+    shutil.copy(DATA / "test_data.vtu", tmp_path / "plain.vtu")
+    pvd = _pvd(tmp_path, [(0.0, 0, vtm.name), (0.0, 1, "plain.vtu")])
+    with open_dataset(pvd) as ds:
+        assert ds.mesh(0).n_points == n_block + 8
+
+
+COMPOSITES_OUTSIDE = {
+    "vtm": (
+        '<VTKFile type="vtkMultiBlockDataSet" version="1.0"><vtkMultiBlockDataSet>'
+        '<DataSet index="0" file="{}"/></vtkMultiBlockDataSet></VTKFile>'
+    ),
+    "pvtu": (
+        '<VTKFile type="PUnstructuredGrid" version="0.1"><PUnstructuredGrid GhostLevel="0">'
+        '<PPoints><PDataArray type="Float32" NumberOfComponents="3"/></PPoints>'
+        '<Piece Source="{}"/></PUnstructuredGrid></VTKFile>'
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(COMPOSITES_OUTSIDE))
+@pytest.mark.parametrize("reference", ["../outside.vtu", "ABSOLUTE"])
+def test_composite_xml_reference_outside_its_directory_is_rejected(tmp_path, kind, reference):
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    stepped(0.0).save(str(tmp_path / "outside.vtu"))
+    reference = str(tmp_path / "outside.vtu") if reference == "ABSOLUTE" else reference
+    path = inner / f"escape.{kind}"
+    path.write_text(COMPOSITES_OUTSIDE[kind].format(reference))
+    with pytest.raises(ReaderError, match="outside"), open_dataset(path) as ds:
+        ds.mesh(0)
+
+
+# ── cells that name points the mesh does not have ──────────────────────────
+
+
+def _tetra(last_point: int) -> pv.UnstructuredGrid:
+    """One tetrahedron whose fourth vertex is point `last_point` of its four."""
+    points = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]], dtype=float)
+    return pv.UnstructuredGrid(np.array([4, 0, 1, 2, last_point]), np.array([pv.CellType.TETRA]), points)
+
+
+def test_a_cell_past_the_last_point_is_rejected_in_every_container(tmp_path):
+    _tetra(5).save(str(tmp_path / "bad.vtu"))
+    _tetra(3).save(str(tmp_path / "good.vtu"))
+    pv.MultiBlock([_tetra(3), _tetra(5)]).save(str(tmp_path / "blocks.vtm"))
+    # Two parts of one frame: merged, the bad index would land on the other part's points.
+    pvd = _pvd(tmp_path, [(0.0, 0, "bad.vtu"), (0.0, 1, "good.vtu")])
+    for path in (tmp_path / "bad.vtu", tmp_path / "blocks.vtm", pvd):
+        with pytest.raises(ReaderError, match="point that does not exist"), open_dataset(path) as ds:
+            ds.mesh(0)
+    with open_dataset(tmp_path / "good.vtu") as ds:
+        assert ds.mesh(0).n_cells == 1
+
+
+def test_a_polyhedron_face_past_the_last_point_is_rejected(tmp_path):
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    cube = pv.ImageData(dimensions=(2, 2, 2)).cast_to_unstructured_grid()
+    faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]]
+    stream = [len(faces)] + [i for face in faces for i in (len(face), *face)]
+    polyhedron = pv.UnstructuredGrid([len(stream), *stream], [pv.CellType.POLYHEDRON], np.asarray(cube.points))
+    polyhedron.save(str(tmp_path / "good.vtu"))
+    vtk_to_numpy(polyhedron.GetPolyhedronFaces().GetConnectivityArray())[3] = 4000
+    polyhedron.save(str(tmp_path / "bad.vtu"))
+    with open_dataset(tmp_path / "good.vtu") as ds:
+        assert ds.mesh(0).n_cells == 1
+    with pytest.raises(ReaderError, match="point that does not exist"), open_dataset(tmp_path / "bad.vtu") as ds:
+        ds.mesh(0)
+
+
+# ── directory ordering and hidden files ────────────────────────────────────
+
+
+def test_directory_ignores_hidden_files(tmp_path):
+    for i in range(2):
+        stepped(float(i)).save(str(tmp_path / f"a_{i}.vtu"))
+    # What macOS leaves next to files copied to a non-HFS volume, plus a stray dotfile.
+    (tmp_path / "._a_0.vtu").write_bytes(b"\x00\x05\x16\x07 AppleDouble resource fork")
+    (tmp_path / ".hidden.vtu").write_bytes(b"not a mesh")
+    with open_dataset(tmp_path) as ds:
+        assert ds.n_steps == 2
+        assert step_values(ds) == [0.0, 1.0]
+
+
+def test_directory_of_only_hidden_files_has_no_mesh_files(tmp_path):
+    (tmp_path / "._a_0.vtu").write_bytes(b"junk")
+    with pytest.raises(ReaderError, match="no mesh files"):
+        open_dataset(tmp_path)
+
+
+def test_directory_orders_decimal_numbers_by_value(tmp_path):
+    for name in ("t10", "t1.5", "t2", "t1.25", "t1.125"):
+        stepped(float(name[1:])).save(str(tmp_path / f"{name}.vtu"))
+    with open_dataset(tmp_path) as ds:
+        assert step_values(ds) == [1.125, 1.25, 1.5, 2.0, 10.0]
+
+
+# ── PVD and .series reference details ──────────────────────────────────────
+
+
+def test_pvd_and_series_accept_an_absolute_path_inside_their_directory(tmp_path):
+    (tmp_path / "sub").mkdir()
+    stepped(4.0).save(str(tmp_path / "sub" / "f.vtu"))
+    absolute = str(tmp_path / "sub" / "f.vtu")
+    for index in (_pvd(tmp_path, [(0.0, 0, absolute)]), _series(tmp_path, {"files": [{"name": absolute, "time": 0}]})):
+        with open_dataset(index) as ds:
+            assert step_values(ds) == [4.0]
+
+
+def test_absolute_path_through_a_symlinked_directory_is_accepted(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    stepped(2.0).save(str(real / "f.vtu"))
+    (tmp_path / "alias").symlink_to(real, target_is_directory=True)
+    pvd = _pvd(real, [(0.0, 0, str(real / "f.vtu"))])
+    with open_dataset(tmp_path / "alias" / pvd.name) as ds:
+        assert step_values(ds) == [2.0]
+
+
+@pytest.mark.parametrize(
+    "reference", ["/", "/etc/hosts", "{inner}/../outside.vtu", "{root}/inner-sibling/f.vtu", "{root}/f.vtu"]
+)
+def test_absolute_paths_that_leave_the_directory_are_still_rejected(tmp_path, reference):
+    inner = tmp_path / "inner"
+    inner.mkdir()
+    pvd = _pvd(inner, [(0.0, 0, reference.format(inner=inner, root=tmp_path))])
+    with pytest.raises(ReaderError, match="outside"):
+        open_dataset(pvd)
+
+
+def test_pvd_with_a_default_xml_namespace_lists_its_datasets(frames):
+    body = "".join(f'<DataSet timestep="{i}" file="f{i}.vtu"/>' for i in range(3))
+    pvd = frames / "ns.pvd"
+    pvd.write_text(
+        '<?xml version="1.0"?><VTKFile xmlns="http://www.example.org/vtk" type="Collection" version="0.1">'
+        f"<Collection>{body}</Collection></VTKFile>"
+    )
+    with open_dataset(pvd) as ds:
+        assert step_values(ds) == [0.0, 1.0, 2.0]

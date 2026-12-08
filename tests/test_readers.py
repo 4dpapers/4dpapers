@@ -372,3 +372,57 @@ def test_the_longest_matching_suffix_wins(tmp_path: Path, monkeypatch: pytest.Mo
         (tmp_path / name).write_text("")
         open_dataset(tmp_path / name).close()
     assert opened == ["long", "short"]
+
+
+# ── meshes are the caller's: nothing a caller does may reach a later read ──
+
+READER_BACKED = [
+    "tests/data/hex_transient.exo",
+    "tests/data/hex_transient.cgns",
+    "tests/data/hex_static.cgns",
+    "tests/data/test_data.xdmf",
+    "tests/data/fiber_directions.xdmf",
+    "tests/data/openfoam_tiny/reconstructed/tiny.foam",
+    "tests/data/openfoam_tiny/decomposed/tiny.foam",
+]
+
+
+def _snapshot(mesh: pv.DataSet) -> dict[str, np.ndarray]:
+    arrays = {"points": np.array(mesh.points)}
+    arrays.update({f"point:{name}": np.array(mesh.point_data[name]) for name in mesh.point_data.keys()})
+    arrays.update({f"cell:{name}": np.array(mesh.cell_data[name]) for name in mesh.cell_data.keys()})
+    return arrays
+
+
+def _scribble(mesh: pv.DataSet) -> None:
+    mesh.points[:] += 1000.0
+    for data in (mesh.point_data, mesh.cell_data):
+        for name in data.keys():
+            data[name][...] = 77
+
+
+@pytest.mark.parametrize("rel", READER_BACKED)
+def test_editing_a_mesh_in_place_does_not_change_a_later_read_of_that_step(rel: str):
+    with open_dataset(REPO / rel, cache_size=0) as ds:
+        first = ds.mesh(0)
+        pristine = _snapshot(first)
+        _scribble(first)
+        again = ds.mesh(0)
+        assert again is not first
+        restored = _snapshot(again)
+        assert restored.keys() == pristine.keys()
+        assert all(np.array_equal(restored[key], pristine[key], equal_nan=True) for key in pristine)
+
+
+@pytest.mark.parametrize("read_first", [True, False], ids=["others-already-read", "others-read-after"])
+@pytest.mark.parametrize("rel", [r for r in READER_BACKED if "static" not in r and "test_data" not in r and "fiber" not in r])
+def test_editing_one_steps_mesh_does_not_change_the_other_steps(rel: str, read_first: bool):
+    with open_dataset(REPO / rel, cache_size=None) as reference:
+        pristine = [_snapshot(reference.mesh(i)) for i in range(reference.n_steps)]
+    assert len(pristine) > 1
+    with open_dataset(REPO / rel, cache_size=None) as ds:
+        others = {i: ds.mesh(i) for i in range(1, ds.n_steps)} if read_first else {}
+        _scribble(ds.mesh(0))
+        for i in range(1, ds.n_steps):
+            seen = _snapshot(others.get(i) or ds.mesh(i))
+            assert all(np.array_equal(seen[key], pristine[i][key], equal_nan=True) for key in seen), f"step {i}"
