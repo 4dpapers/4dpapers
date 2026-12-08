@@ -16,6 +16,7 @@ import numpy as np
 import pyvista as pv
 
 from ._dataset import Dataset, ReaderError
+from ._guards import check_hdf5_cloud
 from ._registry import Format, register
 
 
@@ -24,6 +25,8 @@ class PointCloudDataset(Dataset):
         super().__init__(path, (0.0,), cache_size=cache_size)
 
     def _read(self, step: int) -> pv.DataSet:
+        # A file can declare datasets far larger than the bytes it stores.
+        check_hdf5_cloud(self.path)
         with h5py.File(self.path, "r") as handle:
             node = handle.get("points")
             if not isinstance(node, h5py.Dataset):

@@ -54,6 +54,10 @@ CASES = [
     Case("tests/data/hexbeam.vtk", 1, 99, 40, ("VTKorigID", "sample_point_scalars"), ("sample_cell_scalars",)),
     Case("tests/data/openfoam_tiny/decomposed/tiny.foam", 3, 12, 2, ("T",), ("T",)),
     Case("tests/data/openfoam_tiny/reconstructed/tiny.foam", 3, 12, 2, ("T",), ("T",)),
+    Case("tests/data/openfoam_real/decomposed/case.foam", 4, 125, 64, ("T", "U"), ("T", "U")),
+    Case("tests/data/openfoam_real/reconstructed/case.foam", 4, 125, 64, ("T", "U"), ("T", "U")),
+    Case("tests/data/openfoam_real/ensight/case.case", 4, 255, 160, (), ("T", "U")),
+    Case("tests/data/real_formats/box.cgns", 1, 62, 184, (), ()),
     Case("tests/data/pvd_example", 1, 11444, 45304, ("fiber",), ()),
     Case("tests/data/pvd_example/bi_ventricular_fiber.pvd", 1, 11444, 45304, ("fiber",), ()),
     Case("tests/data/pvd_example/bi_ventricular_fiber000000.vtu", 1, 11444, 45304, ("fiber",), ()),
@@ -83,6 +87,8 @@ NOT_DATASETS = [
     "tests/data/example_graph.json",
     "tests/data/fiber_directions.h5",
     "tests/data/handbuilt_generation.py",
+    "tests/data/real_formats/README.md",
+    "tests/data/real_formats/box.geo",
     "tests/data/test_data.h5",
     "examples/niederer/data/niederer/README.md",
     "examples/niederer/data/plots/README.md",
@@ -112,7 +118,11 @@ def test_every_committed_fixture_is_accounted_for():
     for root in (DATA, NIEDERER_DATA):
         for path in sorted(root.rglob("*")):
             rel = path.relative_to(REPO).as_posix()
-            inside_foam_case = "openfoam_tiny" in path.parts and path.suffix != ".foam"
+            # The files of a solver case are read through its marker (.foam, .case).
+            inside_foam_case = (
+                ("openfoam_tiny" in path.parts or "openfoam_real" in path.parts)
+                and path.suffix not in (".foam", ".case")
+            )
             if path.is_file() and not inside_foam_case and "__pycache__" not in path.parts:
                 if rel not in known and path.name != ".DS_Store":
                     unknown.append(rel)

@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- Malformed data files no longer crash the interpreter inside VTK's readers:
+  XDMF whose dimensions or topology do not match its data, EnSight cases with
+  inconsistent time sections, binary PLY with lying list counts, legacy VTK
+  and HDF5 files declaring more than they hold are refused with a
+  `ReaderError` naming the problem (#21).
 - A mesh that moves between steps now moves in the live figure, not only in
   the PDF and the video (#24).
 - Narrow live figures (time-series frames, panel cells) get a colour bar with

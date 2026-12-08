@@ -112,20 +112,24 @@ source (`_extensions/4dpaper`). Python 3.11 or newer. Also needed on `PATH`:
 | meshio | `.msh .med .inp` | one |
 | Point cloud | `.hdf5` (dataset `points`, plus per-point datasets) | one |
 
-Tested against real files in this repository: VTK files, series, PVD,
-directories, XDMF, STL/OBJ/PLY, Gmsh, MED, HDF5, and small hand-built
-OpenFOAM, CGNS and Exodus cases. No large real-world OpenFOAM, Exodus, CGNS or
-EnSight case is in the test suite.
+Tested against files in this repository: VTK files, series, PVD,
+directories, XDMF, STL/OBJ/PLY, Gmsh, MED, HDF5; real OpenFOAM v2412 output
+(decomposed on four processors and reconstructed, `tests/data/openfoam_real`),
+EnSight written by `foamToEnsight`, CGNS written by Gmsh; and small hand-built
+OpenFOAM, CGNS and Exodus cases. No Exodus file from a real Exodus writer yet.
 
 Things that will surprise you:
 
 - A decomposed OpenFOAM case is read in place. If the top level also holds
   reconstructed data with at least as many times, that is read instead.
   Collated `processorsN/` data is refused: run `reconstructPar`.
-- Point values of a decomposed case match the reconstructed read, except at
-  points that sit on both a processor seam and a fixed-value boundary patch.
-- A malformed file can still crash VTK's own reader (XDMF, EnSight, binary
-  PLY). Read untrusted data in a child process; `fourdpapers inspect` is one.
+- A decomposed case reads exactly like its reconstruction, point values on
+  boundaries and processor seams included.
+- Files that misdescribe their own contents (XDMF dimensions or topology that
+  do not match the data, EnSight time sections, binary PLY lists, legacy VTK
+  or HDF5 counts larger than the file) are refused with `ReaderError` before
+  VTK reads them; they used to crash the interpreter. Still read untrusted
+  data in a child process: a structured XDMF grid can declare any size.
 - A vector field is measured by magnitude everywhere: ranges, colours.
 
 ## 4. Shortcodes
