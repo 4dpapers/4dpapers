@@ -8,7 +8,10 @@ vtk==9.6.1
 trame==3.12.0
 trame-vtk==2.10.2
 trame-vuetify==3.2.1
-plotly>=5.0.0
+# Pinned together: plotly 7 needs kaleido >= 1 (which drives a Chrome) for
+# static images and changed the template schema, and broke every 4d-graph in
+# an image that resolved it. Move both on purpose, with the graph tests.
+plotly==6.8.0
 kaleido==0.2.1
 # Video figures (4d-video): imageio writes the MP4 through the PyAV backend.
 imageio>=2.34

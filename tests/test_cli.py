@@ -142,7 +142,8 @@ def test_snapshot_camera_can_be_fed_back_and_changed(run, tmp_path):
     _, first = run("snapshot", NIEDERER_SERIES, "--field", "Vm", "-o", tmp_path / "a.png")
     _, same = run("snapshot", NIEDERER_SERIES, "--field", "Vm", "-o", tmp_path / "b.png",
                   "--camera", json.dumps(first["camera"]))
-    assert same["camera"] == pytest.approx(first["camera"])
+    for key, value in first["camera"].items():
+        assert same["camera"][key] == pytest.approx(value), key
     assert (tmp_path / "a.png").read_bytes() == (tmp_path / "b.png").read_bytes()
 
     camera_file = tmp_path / "cam.json"
