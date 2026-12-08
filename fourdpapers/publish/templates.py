@@ -9,7 +9,6 @@ import base64
 import html as _html
 import re
 from pathlib import Path
-from typing import Optional
 
 # ---------------------------------------------------------------------------
 # Preset CSS overrides — each one is injected as a <style> block into the
@@ -444,9 +443,9 @@ def apply_template(
     html: str,
     *,
     template: str = "academic",
-    custom_css: Optional[str] = None,
+    custom_css: str | None = None,
     add_index: bool = False,
-    fonts_dir: Optional[Path] = None,
+    fonts_dir: Path | None = None,
 ) -> str:
     """Apply a preset (and optional custom CSS) to a rendered HTML document.
 

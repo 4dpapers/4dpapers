@@ -12,9 +12,9 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from fourdpapers.signing import sign_html_file_if_configured
-from fourdpapers.publish.templates import TEMPLATES, apply_template
 from fourdpapers.project import Project
+from fourdpapers.publish.templates import TEMPLATES, apply_template
+from fourdpapers.signing import sign_html_file_if_configured
 
 from .errors import InvalidRequest, OutputRejected, RenderFailed
 from .quarto import RENDER_TIMEOUT_S, clear_stale_render_state, run_quarto

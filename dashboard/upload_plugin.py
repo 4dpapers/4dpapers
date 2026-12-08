@@ -24,7 +24,6 @@ from pathlib import Path
 import tornado.web
 
 from dashboard.http import ApiError, ApiHandler
-from dashboard.settings import APP_ROOT
 from fourdpapers import workspace
 
 _PREVIEW_MODULE = "fourdpapers.figures.preview"
@@ -488,7 +487,7 @@ class UploadFinishHandler(ApiHandler):
         lock: asyncio.Lock = self.services.builds.lock
         try:
             await asyncio.wait_for(lock.acquire(), timeout=self.cfg.render_lock_wait_s)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             raise _RenderBusy() from exc
         try:
             case_dir = project_root / "data" / staged_foam.parent.name

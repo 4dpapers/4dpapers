@@ -292,7 +292,6 @@ def validate(args) -> dict:
     from .figures.build import read_documents
     from .figures.parser import GraphPanelSpec, GraphSpec
     from .figures.utils import resolve_src_path
-    from .readers import ReaderError, open_dataset
 
     project, paper = _paper(args.paper)
     documents = read_documents(project, [paper])

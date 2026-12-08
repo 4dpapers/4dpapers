@@ -10,7 +10,8 @@ on:
       - "Dockerfile"
       - "docker-entrypoint.sh"
       - "_extensions/**"
-      - "scripts/**"
+      - "fourdpapers/**"
+      - "requirements.txt"
       - "examples/niederer/**"
   workflow_dispatch:
 
@@ -43,27 +44,27 @@ jobs:
         run: |
           docker compose build 4dpapers
 
+      # Published on loopback: the app starts without an API key only then.
       - name: Start app with Niederer workspace
         run: |
           COMPOSE_PROJECT_NAME=4dpapers-pages \
           FOURD_WORKSPACE=./examples/niederer \
-          FOURD_APP_PUBLISH=5007:5006 \
+          FOURD_APP_PUBLISH=127.0.0.1:5007:5006 \
           docker compose up -d 4dpapers
 
       - name: Render Niederer example
+        # One self-contained file: every figure and library is inside it.
         run: |
           COMPOSE_PROJECT_NAME=4dpapers-pages \
           FOURD_WORKSPACE=./examples/niederer \
-          FOURD_APP_PUBLISH=5007:5006 \
-          docker compose exec -T 4dpapers quarto render main.qmd --to html
+          FOURD_APP_PUBLISH=127.0.0.1:5007:5006 \
+          docker compose exec -T 4dpapers fourdpapers render /workspace/main.qmd --to html
 
       - name: Assemble Pages site
         run: |
           rm -rf site
-          mkdir -p site/state
-          cp -R examples/niederer/_output/. site/
-          cp site/main.html site/index.html
-          cp -R examples/niederer/state/figures site/state/
+          mkdir -p site
+          cp examples/niederer/_output/main-standalone.html site/index.html
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
@@ -75,7 +76,7 @@ jobs:
         run: |
           COMPOSE_PROJECT_NAME=4dpapers-pages \
           FOURD_WORKSPACE=./examples/niederer \
-          FOURD_APP_PUBLISH=5007:5006 \
+          FOURD_APP_PUBLISH=127.0.0.1:5007:5006 \
           docker compose down --volumes --remove-orphans
 
   deploy:

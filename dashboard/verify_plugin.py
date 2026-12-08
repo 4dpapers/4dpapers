@@ -1,8 +1,8 @@
 """Verify the signature of a 4Dpapers HTML export."""
 from __future__ import annotations
 
-from fourdpapers.signing import verify_signed_html
 from dashboard.http import ApiError, ApiHandler
+from fourdpapers.signing import verify_signed_html
 
 
 class VerifyDocumentHandler(ApiHandler):

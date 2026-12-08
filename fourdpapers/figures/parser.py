@@ -7,8 +7,9 @@ figure on top of it and reports problems with file and line.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field as dataclass_field
-from typing import Iterator
+from collections.abc import Iterator
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 
 from fourdpapers.project import FIG_ID_PATTERN, is_valid_fig_id
 
@@ -68,7 +69,7 @@ def _fence_spans(text: str) -> list[tuple[int, int]]:
                 fence = (opened.group(1)[0], len(opened.group(1)), offset)
         else:
             char, length, start = fence
-            if re.match(r"^ {0,3}%s{%d,}\s*$" % (re.escape(char), length), body):
+            if re.match(rf"^ {{0,3}}{re.escape(char)}{{{length},}}\s*$", body):
                 spans.append((start, offset + len(line)))
                 fence = None
         offset += len(line)
@@ -100,7 +101,7 @@ def _code_and_comment_spans(text: str) -> list[tuple[int, int]]:
         # swallow the rest of the document.
         paragraph_end = _PARAGRAPH_BREAK.search(text, found.end())
         limit = paragraph_end.start() if paragraph_end else len(text)
-        closer = re.compile(r"(?<!`)`{%d}(?!`)" % len(found.group(0))).search(text, found.end(), limit)
+        closer = re.compile(rf"(?<!`)`{{{len(found.group(0))}}}(?!`)").search(text, found.end(), limit)
         if closer:
             spans.append((found.start(), closer.end()))
             position = closer.end()

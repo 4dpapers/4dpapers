@@ -27,16 +27,16 @@ def main() -> int:
 
     for html_path in sorted(output_dir.rglob("*.html")):
         try:
-            with open(html_path, "r", encoding="utf-8") as f:
+            with open(html_path, encoding="utf-8") as f:
                 content = f.read()
-            
+
             # Find all placeholders
             matches = INJECT_PATTERN.findall(content)
             if not matches:
                 continue
 
             print(f"Injecting {len(matches)} 4D figures into {html_path.name}...", file=sys.stderr)
-            
+
             def repl(m: re.Match) -> str:
                 fig_path_rel = m.group(1)
                 fig_path_abs = project.resolve(fig_path_rel)
@@ -49,7 +49,7 @@ def main() -> int:
                 # iframe as `srcdoc` so the exported document is a single portable
                 # file. Referencing a copied sibling file instead would break the
                 # moment the HTML is moved or shared on its own.
-                with open(fig_path_abs, "r", encoding="utf-8") as fig_f:
+                with open(fig_path_abs, encoding="utf-8") as fig_f:
                     fig_html = fig_f.read()
 
                 return 'srcdoc="' + html.escape(fig_html, quote=True) + '"'
@@ -58,9 +58,9 @@ def main() -> int:
 
             with open(html_path, "w", encoding="utf-8") as f:
                 f.write(new_content)
-            
+
             injected_count += 1
-            
+
         except Exception as e:
             print(f"Error injecting figures into {html_path}: {e}", file=sys.stderr)
 

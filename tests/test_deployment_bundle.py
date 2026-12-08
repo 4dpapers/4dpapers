@@ -143,6 +143,29 @@ def test_quarto_version_is_pinned():
     assert "v${QUARTO_VERSION}/quarto-${QUARTO_VERSION}-linux-${ARCH}.deb" in text
 
 
+def test_ci_tests_with_the_quarto_version_the_image_ships():
+    image = re.search(r"^ARG QUARTO_VERSION=(\S+)$", (ROOT / "Dockerfile").read_text(), re.MULTILINE).group(1)
+    checked = 0
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        jobs = yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"]
+        for job in jobs.values():
+            for step in job.get("steps", []):
+                if "quarto-actions/setup" in step.get("uses", ""):
+                    assert step.get("with", {}).get("version") == image, (workflow.name, step)
+                    checked += 1
+    assert checked >= 2, "expected the PR and release workflows to install Quarto"
+
+
+def test_pages_build_publishes_on_loopback_so_a_keyless_app_starts():
+    workflow = yaml.safe_load((ROOT / ".github" / "workflows" / "example-preview-pages.yml").read_text())
+    scripts = [step.get("run", "") for job in workflow["jobs"].values() for step in job.get("steps", [])]
+    specs = {spec for script in scripts for spec in re.findall(r"FOURD_APP_PUBLISH=(\S+)", script)}
+    assert specs, "the workflow no longer sets FOURD_APP_PUBLISH"
+    for spec in specs:
+        cfg = Settings(project=Project("/workspace"), bind_address="0.0.0.0", publish_spec=spec)
+        assert cfg.startup_report()[0] == "warn", spec
+
+
 def test_image_healthcheck_follows_the_configured_port():
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     healthcheck = text[text.index("HEALTHCHECK"):text.index("ENTRYPOINT")]

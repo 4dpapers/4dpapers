@@ -14,7 +14,7 @@ jobs:
   regressions:
     name: Run tests
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
 
     steps:
       - name: Checkout
@@ -23,31 +23,39 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          # Pinned to match the runtime Python in the shipped Docker image
-          # (Dockerfile: python:3.11-slim). Keep these in lockstep.
+          # The Python of the shipped Docker image (Dockerfile: python:3.11-slim).
           python-version: "3.11"
           cache: "pip"
           cache-dependency-path: |
             requirements.txt
             requirements-e2e.txt
 
-      - name: Install headless OpenGL stack
-        # PyVista/VTK render figures through OpenGL. The bare runner has no GPU
-        # or display, so the render tests segfault without a software GL stack
-        # and a virtual framebuffer (the Docker image installs the same libs).
+      - name: Set up Node
+        # The figure-control and dashboard scripts are executed under Node
+        # (tests/test_js_units.py, tests/test_hook_pipeline.py).
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install system packages
+        # Mesa and Xvfb: PyVista/VTK render through OpenGL and the runner has
+        # no GPU or display. Lua: tests/test_extension.py runs the filter's own
+        # helpers. TeX: the PDF tests build through lualatex, as the image does;
+        # without it they skip.
         run: |
           sudo apt-get update
-          # lua5.4: tests/test_extension.py executes the project's real Lua
-          # grid helpers rather than reimplementing them in Python.
           sudo apt-get install -y --no-install-recommends \
             libgl1 libglx-mesa0 libgl1-mesa-dri libglu1-mesa libosmesa6 \
-            libxrender1 libxext6 xvfb lua5.4
+            libxrender1 libxext6 xvfb lua5.4 \
+            latexmk lmodern texlive-fonts-recommended texlive-latex-base \
+            texlive-latex-extra texlive-latex-recommended texlive-luatex
 
       - name: Install Quarto
-        # The real compile/export tests (tests/test_export_pipeline.py) shell out
-        # to `quarto render`; without Quarto on PATH they skip, which would let a
-        # broken HTML/PDF export slip through CI (the original regression).
+        # Pinned to the version the image installs (Dockerfile: QUARTO_VERSION);
+        # tests/test_deployment_bundle.py fails if the two drift apart.
         uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: "1.8.27"
 
       - name: Install dependencies
         run: |
@@ -55,11 +63,42 @@ jobs:
           python -m pip install -r requirements-e2e.txt
           python -m pip install -e .
 
+      - name: Install a browser for the dashboard tests
+        run: python -m playwright install --with-deps chromium
+
       - name: Run tests
         env:
           PYVISTA_OFF_SCREEN: "true"
         run: |
           xvfb-run -a python -m pytest -q
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install linters
+        run: python -m pip install ruff mypy types-PyYAML
+
+      - name: Ruff
+        run: ruff check fourdpapers dashboard
+
+      - name: Mypy
+        # Not yet clean (58 findings on 2026-12-08, most of them PyVista's
+        # loose types): reported, not enforced, until they are worked through.
+        continue-on-error: true
+        run: |
+          python -m pip install -r requirements.txt
+          mypy fourdpapers dashboard
 
   image-smoke:
     name: Container smoke test
@@ -110,6 +149,13 @@ jobs:
           fi
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:5006/quick.html)" = 404
           test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:5006/api/quick-target)" = 404
+
+      - name: Deployment smoke test (compile and PDF inside the container)
+        # A fresh workspace must compile to HTML and export a PDF as the
+        # unprivileged user, behind an API key.
+        run: |
+          docker rm -f fourd-ci
+          IMAGE_TAG=4dpapers:ci SKIP_BUILD=1 tests/e2e/smoke_deployment.sh
 
       - name: Smoke isolated Quick Export
         run: |

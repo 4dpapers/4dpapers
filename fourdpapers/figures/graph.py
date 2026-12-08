@@ -118,7 +118,7 @@ def generate_graph_figure(fig_id: str, src: Path, out_html: Path, out_png: Path)
     import plotly.graph_objects as go
     import plotly.io as pio
 
-    with open(src, "r", encoding="utf-8") as handle:
+    with open(src, encoding="utf-8") as handle:
         fig_dict = json.load(handle)
     if not isinstance(fig_dict, dict) or not isinstance(fig_dict.get("data"), list):
         raise ValueError(f"{src} is not a Plotly figure (expected a JSON object with a 'data' list)")

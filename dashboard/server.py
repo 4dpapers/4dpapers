@@ -14,8 +14,15 @@ from pathlib import Path
 import tornado.httpserver
 import tornado.web
 
-from dashboard import ai_plugin, compile_plugin, figure_plugin, file_plugin
-from dashboard import shortcuts_plugin, upload_plugin, verify_plugin
+from dashboard import (
+    ai_plugin,
+    compile_plugin,
+    figure_plugin,
+    file_plugin,
+    shortcuts_plugin,
+    upload_plugin,
+    verify_plugin,
+)
 from dashboard.http import (
     ApiError,
     ApiHandler,

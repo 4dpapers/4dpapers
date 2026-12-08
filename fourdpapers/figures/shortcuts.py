@@ -16,7 +16,6 @@ Example usage (in .qmd):
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Dict
 
 try:
     import yaml
@@ -37,8 +36,8 @@ class ShortcutResolver:
         """
         self.config_path = config_path
         self.project_root = project_root
-        self.shortcuts: Dict[str, Path] = {}
-        self.descriptions: Dict[str, str] = {}
+        self.shortcuts: dict[str, Path] = {}
+        self.descriptions: dict[str, str] = {}
         self._load_config()
 
     def _load_config(self) -> None:
@@ -142,7 +141,7 @@ class ShortcutResolver:
 
         return path.resolve()
 
-    def list_shortcuts(self) -> Dict[str, str]:
+    def list_shortcuts(self) -> dict[str, str]:
         """
         List all defined shortcuts.
 

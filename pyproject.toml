@@ -28,7 +28,9 @@ target-version = "py311"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
-ignore = ["E501"]
+# E501: long lines are allowed. B905: zip() is used on sequences built to the
+# same length. B027: optional hooks of an abstract class are empty on purpose.
+ignore = ["E501", "B905", "B027"]
 
 [tool.mypy]
 python_version = "3.11"

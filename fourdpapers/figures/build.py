@@ -20,17 +20,35 @@ from fourdpapers.project import Project, current_project
 
 from .graph import generate_graph_figure
 from .parser import (
-    Document, GraphPanelSpec, GraphSpec, ImageSpec, MultiImageSpec, PanelSpec,
-    TimeseriesSpec, VideoSpec, parse_document,
+    Document,
+    GraphPanelSpec,
+    GraphSpec,
+    ImageSpec,
+    MultiImageSpec,
+    PanelSpec,
+    TimeseriesSpec,
+    VideoSpec,
+    parse_document,
 )
 from .render import (
-    PanelCell, generate_html_figure, generate_multi_image_html, generate_multi_image_png,
-    generate_panel, generate_png_figure, generate_video_figure,
+    PanelCell,
+    generate_html_figure,
+    generate_multi_image_html,
+    generate_multi_image_png,
+    generate_panel,
+    generate_png_figure,
+    generate_video_figure,
 )
 from .state import load_styles, resolve_style, select_field_and_time
 from .timeseries import expand_timeseries_steps, planned_frame_count
 from .utils import (
-    code_fingerprint, fingerprint, outputs_fresh, read_json, resolve_src_path, source_signature, write_meta,
+    code_fingerprint,
+    fingerprint,
+    outputs_fresh,
+    read_json,
+    resolve_src_path,
+    source_signature,
+    write_meta,
 )
 from .view import close_sessions, open_session, resolve_multi_view, resolve_view
 

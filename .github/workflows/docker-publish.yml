@@ -24,7 +24,7 @@ jobs:
   verify:
     name: Verify release candidate
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
 
     permissions:
       contents: read
@@ -36,32 +36,48 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
+          # The Python of the shipped Docker image (Dockerfile: python:3.11-slim).
           python-version: "3.11"
           cache: "pip"
           cache-dependency-path: |
             requirements.txt
             requirements-e2e.txt
 
-      - name: Install headless OpenGL stack
+      - name: Set up Node
+        # The figure-control and dashboard scripts are executed under Node
+        # (tests/test_js_units.py, tests/test_hook_pipeline.py).
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install system packages
+        # Mesa and Xvfb: PyVista/VTK render through OpenGL and the runner has
+        # no GPU or display. Lua: tests/test_extension.py runs the filter's own
+        # helpers. TeX: the PDF tests build through lualatex, as the image does;
+        # without it they skip.
         run: |
           sudo apt-get update
-          # lua5.4: tests/test_extension.py executes the project's real Lua
-          # grid helpers rather than reimplementing them in Python.
           sudo apt-get install -y --no-install-recommends \
             libgl1 libglx-mesa0 libgl1-mesa-dri libglu1-mesa libosmesa6 \
-            libxrender1 libxext6 xvfb lua5.4
+            libxrender1 libxext6 xvfb lua5.4 \
+            latexmk lmodern texlive-fonts-recommended texlive-latex-base \
+            texlive-latex-extra texlive-latex-recommended texlive-luatex
 
       - name: Install Quarto
-        # The real compile/export tests (tests/test_export_pipeline.py) shell out
-        # to `quarto render`; without Quarto on PATH they skip, which would make
-        # the release gate weaker than the PR gate.
+        # Pinned to the version the image installs (Dockerfile: QUARTO_VERSION);
+        # tests/test_deployment_bundle.py fails if the two drift apart.
         uses: quarto-dev/quarto-actions/setup@v2
+        with:
+          version: "1.8.27"
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-e2e.txt
           python -m pip install -e .
+
+      - name: Install a browser for the dashboard tests
+        run: python -m playwright install --with-deps chromium
 
       - name: Run regression suite
         env:

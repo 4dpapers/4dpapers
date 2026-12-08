@@ -18,8 +18,12 @@ trap cleanup EXIT
 
 cd "${ROOT_DIR}"
 
-echo "[smoke] Building image ${IMAGE_TAG}"
-docker build --build-arg "APP_VERSION=$(cat VERSION)" -t "${IMAGE_TAG}" .
+if [ "${SKIP_BUILD:-0}" = "1" ]; then
+  echo "[smoke] Using existing image ${IMAGE_TAG}"
+else
+  echo "[smoke] Building image ${IMAGE_TAG}"
+  docker build --build-arg "APP_VERSION=$(cat VERSION)" -t "${IMAGE_TAG}" .
+fi
 
 echo "[smoke] Starting container ${CONTAINER_NAME}"
 docker run -d --rm \

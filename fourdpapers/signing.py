@@ -21,7 +21,7 @@ import json
 import os
 import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -188,7 +188,7 @@ def sign_html(unsigned_html: str, private_key_path: Path, key_id: str | None = N
         "version": 2,
         "alg": "Ed25519",
         "kid": kid,
-        "created_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "created_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "public_key_sha256": _public_key_sha256(private_key.public_key()),
     }
     signature = private_key.sign(_signed_message(signed_region, payload))

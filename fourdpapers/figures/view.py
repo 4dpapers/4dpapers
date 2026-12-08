@@ -9,7 +9,8 @@ from __future__ import annotations
 import sys
 from collections import OrderedDict
 from contextlib import contextmanager
-from dataclasses import dataclass, field as dataclass_field
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,11 @@ from fourdpapers.project import current_project
 from fourdpapers.readers import ReaderError, open_dataset
 
 from .mesh import (
-    SOURCE_POINT_COUNT, SURFACE_POINT_IDS, decimate_surface, parse_decimate_spec, prepare_surface,
+    SOURCE_POINT_COUNT,
+    SURFACE_POINT_IDS,
+    decimate_surface,
+    parse_decimate_spec,
+    prepare_surface,
 )
 
 _MAX_OPEN_SESSIONS = 4

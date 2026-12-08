@@ -15,7 +15,6 @@ from typing import Any
 
 from dashboard.file_plugin import save_files
 from dashboard.http import ApiError, ApiHandler
-from fourdpapers.publish.templates import TEMPLATES
 from fourdpapers.publish import (
     InvalidRequest,
     PublishError,
@@ -26,6 +25,7 @@ from fourdpapers.publish import (
     find_main_qmd,
     find_quarto,
 )
+from fourdpapers.publish.templates import TEMPLATES
 
 _STATUS_TAIL = 100
 _RESPONSE_TAIL = 50
