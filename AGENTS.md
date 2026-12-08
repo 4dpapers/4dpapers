@@ -161,8 +161,10 @@ comments and the escaped form `{{{< ... >}}}` are ignored. `id` must match
 - A panel cell without `idN` is skipped with a warning.
 - The colour range of a field is the reader's range over every `stride`-th
   step of the source, so every figure of one source reads on one scale.
-- An interactive figure animates values on fixed geometry. A mesh that moves
-  between steps is drawn correctly by `4d-video` and in PDF, not in HTML.
+- A mesh that moves between steps (same points, new positions) moves in the
+  live figure too: each frame carries the point positions as well as the
+  values. A mesh whose number of points changes between steps keeps the shape
+  of the step it opens on in HTML (`4d-video` and PDF draw every step's own).
 - A figure embeds at most 5 to 20 timeline frames depending on mesh size: the
   first and last steps that have the figure's fields, and always the step it
   opens on.

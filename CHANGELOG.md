@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A mesh that moves between steps now moves in the live figure, not only in
+  the PDF and the video (#24).
+- A decomposed OpenFOAM case reads exactly like its reconstruction, also at
+  processor seams on fixed-value boundaries (#32). Tested on real OpenFOAM
+  v2412 output now in the suite (#35).
+
 ## 0.2.0 — 2026-12-08
 
 A restructuring of the whole code base ("agent-ready core", PR #20), followed
