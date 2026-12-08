@@ -267,6 +267,11 @@ class PublicAssetHandler(GatedStaticFileHandler):
 
 
 class IndexHandler(PublicAssetHandler):
+    def set_extra_headers(self, path: str) -> None:
+        # The page names its scripts and stylesheets by content stamp; it must
+        # be revalidated or a browser keeps loading the assets of an old build.
+        self.set_header("Cache-Control", "no-cache")
+
     def get(self, path: str = "", include_body: bool = True):
         return super().get("index.html", include_body)
 

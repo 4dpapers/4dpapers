@@ -9,7 +9,9 @@ LABEL org.opencontainers.image.title="4Dpapers" \
       org.opencontainers.image.source="https://github.com/4dpapers/4dpapers"
 
 # Install system dependencies (Quarto, git, etc.)
-RUN apt-get update && apt-get install -y \
+# Acquire::Retries: a single dropped connection to the mirror must not fail
+# a build that downloads several hundred packages.
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y \
     curl \
     git \
     gosu \

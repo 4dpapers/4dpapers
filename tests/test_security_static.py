@@ -215,6 +215,17 @@ class StaticRoutesTest(ServerTestCase):
         assert self.get("/assets/js/auth.js").code == 200
         assert self.request("HEAD", "/").code == 200
 
+    def test_index_is_revalidated_so_new_asset_stamps_are_picked_up(self):
+        # index.html names every script and stylesheet with a ?v=<hash> stamp.
+        # A browser that reuses a stale copy keeps loading the old assets.
+        for method in ("GET", "HEAD"):
+            with self.subTest(method=method):
+                response = self.request(method, "/")
+                assert response.headers.get("Cache-Control") == "no-cache"
+        # Stamped assets may be cached for as long as the stamp is unchanged.
+        stamped = self.get("/assets/js/auth.js?v=abc")
+        assert "max-age" in stamped.headers.get("Cache-Control", "")
+
 
 class CaseInsensitiveDiskTest(ServerTestCase):
     """On macOS and Docker Desktop mounts ``Dashboard/`` IS ``dashboard/``."""
