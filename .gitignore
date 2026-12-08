@@ -77,3 +77,8 @@ AGENT_FIGURES_CAPABILITIES.md
 
 # Internal audit notes — exploit-level detail on now-fixed issues, not for the public repo
 docs/v1-audit/
+
+# Test coverage data
+.coverage
+.coverage.*
+htmlcov/

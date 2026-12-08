@@ -4,19 +4,20 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fourdpapers"
-dynamic = ["version"]
+dynamic = ["version", "dependencies"]
 description = "Paper authoring IDE with interactive 3D figures"
 requires-python = ">=3.11"
 
 [tool.setuptools.dynamic]
 version = { file = "VERSION" }
+dependencies = { file = "requirements.txt" }
 
 [tool.setuptools]
 # The library lives under a directory whose name starts with a digit, so it
 # cannot be imported by its own path. Map it to an importable name rather
 # than moving it — module moves belong to Phase 2.
 package-dir = { fourdpaper = "_extensions/4dpaper", dashboard = "dashboard", scripts = "scripts" }
-packages = ["fourdpaper", "fourdpaper.lib", "dashboard", "scripts"]
+packages = ["fourdpapers", "fourdpapers.readers", "fourdpapers.publish", "fourdpaper", "fourdpaper.lib", "dashboard", "scripts"]
 
 [tool.ruff]
 line-length = 100
