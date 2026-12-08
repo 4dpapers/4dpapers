@@ -126,3 +126,52 @@ def test_a_fixed_mesh_embeds_no_positions(paper):
     from tests.fixtures.figures import read_figure_html
 
     assert read_figure_html(paper.figures / "still.html").time_points == []
+
+
+_BAR_TICKS = """() => {
+  const actors = window.renderWindow.getRenderers().flatMap(r => r.getActors());
+  const bar = actors.find(a => a.getClassName() === 'vtkScalarBarActor');
+  const out = {};
+  bar.getGenerateTicks()({
+    getLastTickBounds: () => [-1.96e-15, 1.4762],
+    setTicks: t => { out.ticks = t; }, setTickStrings: s => { out.labels = s; },
+  });
+  const corner = document.querySelector('[id^="cs-corner-"]').getBoundingClientRect();
+  return {labels: out.labels, tickSize: bar.getTickTextStyle().fontSize, axisSize: bar.getAxisTextStyle().fontSize,
+          axesWidgetTop: corner.top, axesWidgetBottom: corner.bottom, height: window.innerHeight};
+}"""
+
+
+@pytest.fixture
+def timeseries_first_frame(paper):
+    paper.write("main.qmd", shortcode("4d-timeseries", id="ts", field="Vm", times="0,last"))
+    assert paper.run().code == 0
+    # Frame 0 of a time series carries the colour bar.
+    return paper.figures / "ts-0.html"
+
+
+def _bar_in(browser, figure, width, height):
+    page = browser.new_page(viewport={"width": width, "height": height})
+    try:
+        page.goto(figure.as_uri(), wait_until="load")
+        page.locator("canvas").first.wait_for()
+        page.wait_for_timeout(1500)
+        return page.evaluate(_BAR_TICKS)
+    finally:
+        page.close()
+
+
+def test_a_narrow_frame_gets_a_colour_bar_with_few_small_labels(browser, timeseries_first_frame):
+    """In a time-series strip the eight labels of 0.0 to 1.4 ran into each other."""
+    bar = _bar_in(browser, timeseries_first_frame, 200, 320)
+    assert bar["labels"] == ["0", "1"]
+    assert bar["tickSize"] <= 11 and bar["axisSize"] <= 13
+    # The axes widget sat on the left end of the bar, over the first label.
+    assert bar["axesWidgetBottom"] < bar["height"] / 2
+
+
+def test_a_full_width_figure_keeps_the_default_colour_bar(browser, timeseries_first_frame):
+    bar = _bar_in(browser, timeseries_first_frame, 900, 600)
+    assert len(bar["labels"]) == 8 and bar["labels"][1] == "0.2"
+    assert (bar["tickSize"], bar["axisSize"]) == (14, 18)
+    assert bar["axesWidgetTop"] > bar["height"] / 2

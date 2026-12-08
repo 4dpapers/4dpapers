@@ -6,6 +6,9 @@
 
 - A mesh that moves between steps now moves in the live figure, not only in
   the PDF and the video (#24).
+- Narrow live figures (time-series frames, panel cells) get a colour bar with
+  a few smaller labels instead of eight colliding ones, and the axes widget
+  moves to the top so it no longer covers the bar's first label (#38).
 - A decomposed OpenFOAM case reads exactly like its reconstruction, also at
   processor seams on fixed-value boundaries (#32). Tested on real OpenFOAM
   v2412 output now in the suite (#35).
