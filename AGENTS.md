@@ -163,8 +163,9 @@ comments and the escaped form `{{{< ... >}}}` are ignored. `id` must match
   step of the source, so every figure of one source reads on one scale.
 - An interactive figure animates values on fixed geometry. A mesh that moves
   between steps is drawn correctly by `4d-video` and in PDF, not in HTML.
-- A figure embeds at most 5 to 20 timeline frames depending on mesh size, and
-  always the first, the last and the one it opens on.
+- A figure embeds at most 5 to 20 timeline frames depending on mesh size: the
+  first and last steps that have the figure's fields, and always the step it
+  opens on.
 
 ## 5. What a render writes, and what it reads back
 

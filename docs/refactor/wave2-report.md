@@ -91,3 +91,9 @@ through `docker compose exec`: the same `validate`, `render --to html`, `render
    tracked `media/launch/` were left alone, as asked. Scripts in the root
    (`build_4dpaper.py`, `extract_*.py`, `master_refactor.py`, ...) are
    untracked and were not looked at.
+
+## After the merge
+
+PR #20 was merged on 2026-12-08 (`e2f9d86`) and released as 0.2.0. The open
+items above, and the review's section 3, are tracked as GitHub issues #21 to
+#39.

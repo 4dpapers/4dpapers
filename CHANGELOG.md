@@ -1,10 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-08
 
-A restructuring of the whole code base ("agent-ready core"), followed by an
-independent review whose findings are fixed here. Details and what is still
-open: `docs/refactor/wave1-handoff.md`, `docs/refactor/wave1-review.md`.
+A restructuring of the whole code base ("agent-ready core", PR #20), followed
+by an independent review whose findings are fixed here. Details:
+`docs/refactor/wave1-review.md` and `docs/refactor/wave2-report.md`. What is
+still open is tracked as issues #21 to #39.
+
+**Upgrading from 0.1.x:** see "Changed" below. In short: figure colours can
+change; signatures are version 2; a server reachable from other machines needs
+`FOURD_API_KEY`; run `fourdpapers init <paper>` on an existing paper so its
+`_extensions` links to this installation.
 
 ### Added
 

@@ -19,8 +19,8 @@ cp .env.example .env
 FOURD_WORKSPACE=./examples/niederer docker compose up
 ```
 
-The first run builds the image from source (several minutes). To use a
-published image instead, set `IMAGE=ghcr.io/4dpapers/4dpapers:<version>`.
+The first run builds the image from source (several minutes). To use the
+published image instead: `IMAGE=ghcr.io/4dpapers/4dpapers:0.2.0 docker compose up`.
 
 Open **http://localhost:5006** — you'll land in the editor with the example cardiac
 paper already loaded. Press **Compile**: its 3D figures come up live. Rotate one, switch its
