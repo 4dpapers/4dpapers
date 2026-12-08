@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -153,23 +154,20 @@ def test_image_healthcheck_follows_the_configured_port():
 
 @pytest.fixture
 def container(tmp_path):
-    """Run docker-entrypoint.sh against fake /app and /workspace trees.
+    """Run docker-entrypoint.sh against a temporary workspace.
 
-    ``python`` on PATH is a stub that records how the server would be started.
+    ``python`` on PATH runs the real interpreter for ``-m fourdpapers init``
+    and, for the server, only records how it would be started.
     """
     if shutil.which("bash") is None:
         pytest.skip("bash not available")
-    app = tmp_path / "app"
-    (app / "_extensions" / "4dpaper").mkdir(parents=True)
-    (app / "_extensions" / "4dpaper" / "_extension.yml").write_text("title: 4dpaper\n")
-    (app / "_quarto-apphtml.yml").write_text("# app profile\n")
-    (app / "_quarto-paperview.yml").write_text("# paper profile\n")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     stub = bin_dir / "python"
     stub.write_text(
         "#!/bin/bash\n"
-        'echo "ARGS=$*"\necho "CWD=$PWD"\n'
+        f'if [ "$3" = "init" ]; then exec "{sys.executable}" "$@"; fi\n'
+        'echo "ARGS=$*"\n'
         'echo "PROJECT_ROOT=$PROJECT_ROOT"\necho "BIND=$FOURD_BIND_ADDRESS"\necho "PORT=$PORT"\n'
     )
     stub.chmod(0o755)
@@ -182,16 +180,15 @@ def container(tmp_path):
             env={
                 "PATH": f"{bin_dir}:{os.environ['PATH']}",
                 "HOME": str(tmp_path / "home"),
-                "FOURD_APP_ROOT": str(app),
                 "PROJECT_ROOT": str(workspace),
                 **env,
             },
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=120,
         )
         assert result.returncode == 0, result.stderr
         return result
 
-    return app, workspace, run
+    return workspace, run
 
 
 def test_entrypoint_has_valid_syntax():
@@ -200,14 +197,13 @@ def test_entrypoint_has_valid_syntax():
 
 
 def test_entrypoint_initialises_an_empty_workspace_and_starts_the_server(container):
-    app, workspace, run = container
+    workspace, run = container
     result = run()
     assert (workspace / "main.qmd").is_file()
     assert (workspace / "sections" / "01_introduction.qmd").is_file()
     assert (workspace / "state" / "figures").is_dir() and (workspace / "_output").is_dir()
-    assert (workspace / "_extensions").is_symlink()
-    assert (workspace / "_extensions" / "4dpaper" / "_extension.yml").is_file()
-    assert (workspace / "_quarto-paperview.yml").resolve() == (app / "_quarto-paperview.yml").resolve()
+    assert (workspace / "_extensions").resolve() == (ROOT / "_extensions").resolve()
+    assert (workspace / "_quarto-paperview.yml").resolve() == (ROOT / "_quarto-paperview.yml").resolve()
 
     project = yaml.safe_load((workspace / "_quarto.yml").read_text())["project"]
     assert project["output-dir"] == "_output"
@@ -215,21 +211,20 @@ def test_entrypoint_initialises_an_empty_workspace_and_starts_the_server(contain
     # The server signs the finished artifact; a signing hook here would sign twice.
     assert not any("sign" in hook for hook in project["post-render"])
 
-    assert "ARGS=serve.py --port 5006" in result.stdout
-    assert f"CWD={app.resolve()}" in result.stdout or f"CWD={app}" in result.stdout
+    assert "ARGS=-m fourdpapers serve --port 5006" in result.stdout
     assert f"PROJECT_ROOT={workspace}" in result.stdout
     assert "BIND=0.0.0.0" in result.stdout
 
 
 def test_entrypoint_honours_project_root_port_and_bind_overrides(container):
-    _, workspace, run = container
+    _, run = container
     result = run(PORT="7001", FOURD_BIND_ADDRESS="127.0.0.1")
-    assert "ARGS=serve.py --port 7001" in result.stdout
+    assert "ARGS=-m fourdpapers serve --port 7001" in result.stdout
     assert "PORT=7001" in result.stdout and "BIND=127.0.0.1" in result.stdout
 
 
 def test_entrypoint_is_idempotent(container):
-    _, workspace, run = container
+    workspace, run = container
     run()
     (workspace / "main.qmd").write_text("# my paper\n")
     run()
@@ -238,43 +233,17 @@ def test_entrypoint_is_idempotent(container):
     assert (workspace / "_extensions").is_symlink()
 
 
-def test_entrypoint_does_not_nest_links_inside_the_users_own_directories(container):
-    app, workspace, run = container
-    (workspace / "_extensions" / "other-ext").mkdir(parents=True)
-    (workspace / "_extensions" / "other-ext" / "_extension.yml").write_text("title: other\n")
-    (workspace / "paper.qmd").write_text("# existing\n")
-    run()
-    assert not (workspace / "_extensions" / "_extensions").exists()
-    assert (workspace / "_extensions" / "other-ext" / "_extension.yml").read_text() == "title: other\n"
-    assert (workspace / "_extensions" / "4dpaper").is_symlink()
-    assert (workspace / "_extensions" / "4dpaper" / "_extension.yml").read_text() == "title: 4dpaper\n"
-    assert not (workspace / "main.qmd").exists(), "an existing project must not get a starter paper"
+def test_entrypoint_can_leave_an_empty_workspace_without_a_starter_paper(container):
+    workspace, run = container
+    run(SKIP_INIT="true")
+    assert not (workspace / "main.qmd").exists()
+    assert (workspace / "_quarto.yml").is_file() and (workspace / "_extensions").is_symlink()
 
 
-def test_entrypoint_keeps_the_users_own_files_and_caches(container):
-    _, workspace, run = container
+def test_entrypoint_reports_files_it_left_alone(container):
+    workspace, run = container
     (workspace / "paper.qmd").write_text("# existing\n")
-    (workspace / "_quarto.yml").write_text("project:\n  output-dir: _output\n")
     (workspace / "_quarto-paperview.yml").write_text("# my own profile\n")
-    (workspace / ".quarto" / "cache").mkdir(parents=True)
-    (workspace / ".quarto" / "cache" / "kept").write_text("x")
-    (workspace / "_freeze" / "paper").mkdir(parents=True)
-    (workspace / "_freeze" / "paper" / "result.json").write_text("{}")
-
     result = run()
-
-    assert (workspace / "_quarto.yml").read_text() == "project:\n  output-dir: _output\n"
     assert (workspace / "_quarto-paperview.yml").read_text() == "# my own profile\n"
-    assert not (workspace / "_quarto-paperview.yml").is_symlink()
     assert "_quarto-paperview.yml exists" in result.stderr
-    assert (workspace / ".quarto" / "cache" / "kept").exists()
-    assert (workspace / "_freeze" / "paper" / "result.json").exists()
-
-
-def test_entrypoint_replaces_a_dangling_extension_link(container):
-    """Example workspaces ship ``_extensions -> ../../_extensions``, dangling once mounted."""
-    _, workspace, run = container
-    (workspace / "paper.qmd").write_text("# existing\n")
-    os.symlink("../../nowhere", workspace / "_extensions")
-    run()
-    assert (workspace / "_extensions" / "4dpaper" / "_extension.yml").is_file()

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from collections import OrderedDict
+from contextlib import contextmanager
 from dataclasses import dataclass, field as dataclass_field
 from pathlib import Path
 
@@ -219,10 +220,32 @@ class Session:
                 fields.surface,
                 decimate,
                 label=label,
-                cache_dir=current_project().cache_dir / "decimation",
+                cache_dir=_decimation_cache_dir(),
             )
 
         return self._references.get((step, mode, ratio), build)
+
+
+_USE_PROJECT_CACHE = object()
+_cache_override: list = [_USE_PROJECT_CACHE]
+
+
+def _decimation_cache_dir() -> Path | None:
+    if _cache_override[0] is _USE_PROJECT_CACHE:
+        return current_project().cache_dir / "decimation"
+    return _cache_override[0]
+
+
+@contextmanager
+def decimation_cache(directory: Path | None):
+    """Keep decimated surfaces in `directory` instead of the current project's
+    `.cache/decimation`; `None` keeps none on disk (a render outside any project)."""
+    previous = _cache_override[0]
+    _cache_override[0] = directory
+    try:
+        yield
+    finally:
+        _cache_override[0] = previous
 
 
 _sessions = _LRU(_MAX_OPEN_SESSIONS)

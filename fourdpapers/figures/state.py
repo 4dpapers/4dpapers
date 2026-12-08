@@ -72,10 +72,19 @@ def load_camera(fig_id: str | None, project: Project | None = None) -> dict | No
     return camera
 
 
-def apply_camera(pl, camera: dict | None) -> None:
-    """Point a plotter's camera at a saved view, or at the isometric default."""
-    if camera is None:
+VIEW_PRESETS = ("iso", "xy", "xz", "yz", "-xy", "-xz", "-yz")
+
+
+def apply_camera(pl, camera: dict | str | None) -> None:
+    """Point a plotter's camera at a saved view, a named preset (`VIEW_PRESETS`:
+    the plane faced, `-` for its far side), or the isometric default."""
+    if camera is None or camera == "iso":
         pl.isometric_view()
+        return
+    if isinstance(camera, str):
+        if camera not in VIEW_PRESETS:
+            raise ValueError(f"unknown view {camera!r}; expected one of {', '.join(VIEW_PRESETS)}")
+        getattr(pl, f"view_{camera.lstrip('-')}")(negative=camera.startswith("-"))
         return
     pl.camera.position = camera["position"]
     pl.camera.focal_point = camera["focal_point"]
@@ -83,6 +92,18 @@ def apply_camera(pl, camera: dict | None) -> None:
     if camera.get("parallel_scale") is not None:
         pl.camera.parallel_scale = float(camera["parallel_scale"])
     pl.camera.parallel_projection = camera.get("parallel_projection", 0) == 1
+
+
+def camera_of(pl) -> dict:
+    """A plotter's camera in the saved-camera schema."""
+    camera = pl.camera
+    return {
+        "position": [float(v) for v in camera.position],
+        "focal_point": [float(v) for v in camera.focal_point],
+        "view_up": [float(v) for v in camera.up],
+        "parallel_scale": float(camera.parallel_scale),
+        "parallel_projection": int(bool(camera.parallel_projection)),
+    }
 
 
 def ui_state_ignored() -> bool:

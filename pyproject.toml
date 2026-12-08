@@ -8,6 +8,9 @@ dynamic = ["version", "dependencies"]
 description = "Paper authoring IDE with interactive 3D figures"
 requires-python = ">=3.11"
 
+[project.scripts]
+fourdpapers = "fourdpapers.cli:main"
+
 [tool.setuptools.dynamic]
 version = { file = "VERSION" }
 dependencies = { file = "requirements.txt" }

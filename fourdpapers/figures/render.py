@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .frontend import controls_strip_snippet, multi_actor_extension_snippet, video_html_document
 from .mesh import add_surface
-from .state import apply_camera, load_camera
+from .state import apply_camera, camera_of, load_camera
 from .utils import sign_output_html
 from .view import FigureView, MultiView, resolve_view
 
@@ -135,6 +135,7 @@ def generate_html_figure(
     *,
     fig_id: str,
     camera_fig_id: str | None = None,
+    camera: dict | str | None = None,
     camera_only: bool = False,
     background: str = "white",
     axis_color: str = "black",
@@ -151,7 +152,7 @@ def generate_html_figure(
     pl = _new_plotter(background)
     try:
         _add_view(pl, view, cmap=cmap, axis_color=axis_color, show_colorbar=show_colorbar)
-        apply_camera(pl, load_camera(camera_fig_id or fig_id))
+        apply_camera(pl, camera if camera is not None else load_camera(camera_fig_id or fig_id))
         html = _export_html(pl)
     finally:
         pl.close()
@@ -164,11 +165,12 @@ def generate_html_figure(
     _log(f"Generated: {output_path}")
 
 
-def _save_static(pl, output_path: Path) -> None:
+def _save_static(pl, output_path: Path, *, vector_twin: bool = True) -> None:
     pl.add_axes(interactive=False, line_width=3)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    # The vector twin is what the LaTeX output includes when it exists.
-    pl.save_graphic(str(output_path.with_suffix(".pdf")))
+    if vector_twin:
+        # The vector twin is what the LaTeX output includes when it exists.
+        pl.save_graphic(str(output_path.with_suffix(".pdf")))
     pl.screenshot(str(output_path))
 
 
@@ -178,20 +180,28 @@ def generate_png_figure(
     *,
     fig_id: str,
     camera_fig_id: str | None = None,
+    camera: dict | str | None = None,
+    vector_twin: bool = True,
     background: str = "white",
     axis_color: str = "black",
     cmap: str = "coolwarm",
     show_colorbar: bool = True,
-) -> None:
-    """Write the static twin of a figure: `<name>.png` and a vector `<name>.pdf`."""
+) -> dict:
+    """Write the static twin of a figure: `<name>.png` and a vector `<name>.pdf`.
+
+    `camera` (a camera dict or a view preset) is used instead of the camera
+    saved for the figure. Returns the camera the image was taken with.
+    """
     pl = _new_plotter(background)
     try:
         _add_view(pl, view, cmap=cmap, axis_color=axis_color, show_colorbar=show_colorbar)
-        apply_camera(pl, load_camera(camera_fig_id or fig_id))
-        _save_static(pl, output_path)
+        apply_camera(pl, camera if camera is not None else load_camera(camera_fig_id or fig_id))
+        used = camera_of(pl)
+        _save_static(pl, output_path, vector_twin=vector_twin)
     finally:
         pl.close()
     _log(f"Generated (PNG): {output_path}")
+    return used
 
 
 # ── Multi-source scenes ───────────────────────────────────────────────────────
