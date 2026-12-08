@@ -3,7 +3,7 @@
 import json
 from pathlib import Path
 
-from scripts.data_loader import SimulationData
+from fourdpapers.readers import open_dataset
 
 
 def test_niederer_release_example_series_loads():
@@ -16,8 +16,8 @@ def test_niederer_release_example_series_loads():
         / "niederer.vtk.series"
     )
 
-    sim = SimulationData(str(series_path)).load()
-    mesh = sim.get_mesh(0)
+    sim = open_dataset(series_path)
+    mesh = sim.mesh(0)
 
     assert sim.n_steps == 8
     assert mesh is not None

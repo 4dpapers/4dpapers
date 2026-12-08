@@ -12,8 +12,8 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
-from dashboard.document_signing import sign_html_file_if_configured
-from fourdpaper.export_templates import TEMPLATES, apply_template
+from fourdpapers.signing import sign_html_file_if_configured
+from fourdpapers.publish.templates import TEMPLATES, apply_template
 from fourdpapers.project import Project
 
 from .errors import InvalidRequest, OutputRejected, RenderFailed

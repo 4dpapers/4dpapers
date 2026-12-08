@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from fourdpaper.lib.graph import (
+from fourdpapers.figures.graph import (
     apply_saved_plotly_camera, generate_graph_figure, plotly_camera_from_saved_state, plotly_scene_keys,
 )
 from tests.fixtures.figures import check_js_syntax, scripts_in

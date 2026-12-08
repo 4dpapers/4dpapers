@@ -485,7 +485,7 @@ def test_a_figure_whose_png_cannot_be_rendered_fails_the_render(paper, monkeypat
 
 
 def test_a_reader_that_calls_sys_exit_is_reported_as_a_figure_failure(paper, monkeypatch):
-    from fourdpaper.lib import view
+    from fourdpapers.figures import view
 
     shutil.copytree(NIEDERER_DIR, paper.root / "data")
     paper.write("main.qmd", shortcode("4d-image", id="fig", src="data/niederer.vtk.series", field="Vm"))

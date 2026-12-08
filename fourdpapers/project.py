@@ -13,6 +13,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+APP_ROOT = Path(__file__).resolve().parent.parent
+EXTENSION_NAME = "4dpaper"
+
 FIG_ID_PATTERN = r"[A-Za-z0-9_-]+"
 _FIG_ID_RE = re.compile(FIG_ID_PATTERN)
 
@@ -104,3 +107,10 @@ def project_root_from_env(default: str | os.PathLike[str] | None = None) -> Path
 
 def current_project(default: str | os.PathLike[str] | None = None) -> Project:
     return Project(project_root_from_env(default))
+
+
+def extension_dir() -> Path:
+    """The Quarto extension that belongs to this installation of the library:
+    the Lua filter, its assets and the hook scripts a paper's ``_quarto.yml``
+    names. A workspace links to it (``fourdpapers init``)."""
+    return APP_ROOT / "_extensions" / EXTENSION_NAME

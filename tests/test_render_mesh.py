@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from fourdpaper.lib import mesh as mesh_mod
-from fourdpaper.lib.mesh import (
+from fourdpapers.figures import mesh as mesh_mod
+from fourdpapers.figures.mesh import (
     SURFACE_POINT_IDS, decimate_surface, has_polygon_cells, parse_decimate_spec,
     prepare_surface, rdp_simplify_xy,
 )
-from fourdpaper.lib.view import PointFields, values_on_reference
+from fourdpapers.figures.view import PointFields, values_on_reference
 
 DATA = Path(__file__).parent / "data"
 
@@ -118,7 +118,7 @@ class TestDecimation:
         assert np.allclose(values, reference.points[:, 2], atol=0.02)
 
     def test_quads_are_decimated_too(self, niederer_sim):
-        quads = niederer_sim.get_mesh(0)
+        quads = niederer_sim.mesh(0)
         result = decimate_surface(quads, "0.5", label="t")
         assert result.n_points < quads.n_points
 

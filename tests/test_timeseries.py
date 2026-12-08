@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from fourdpaper.lib.timeseries import expand_timeseries_steps, planned_frame_count
+from fourdpapers.figures.timeseries import expand_timeseries_steps, planned_frame_count
 
 
 class TestExpandSteps:

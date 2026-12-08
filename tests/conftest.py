@@ -1,10 +1,8 @@
 """Shared fixtures."""
 from __future__ import annotations
 
-import importlib.util
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pytest
@@ -15,24 +13,14 @@ from tests.fixtures.niederer import assert_case_present
 os.environ.setdefault("PYVISTA_OFF_SCREEN", "true")
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-HOOK_PATH = REPO_ROOT / "_extensions" / "4dpaper" / "4dpaper.py"
 
 
 @pytest.fixture(scope="session")
-def fourdpaper_hook():
-    """The Quarto pre-render hook, loaded by path.
+def figure_build():
+    """The module the Quarto pre-render hook runs."""
+    from fourdpapers.figures import build
 
-    This is the ONE legitimate importlib load in the suite. The hook is a
-    script whose module name would be `4dpaper` — not a valid Python
-    identifier — so it cannot be imported by name however the package is
-    laid out. Every other module is a normal import.
-    """
-    spec = importlib.util.spec_from_file_location("fourdpaper_hook", HOOK_PATH)
-    assert spec and spec.loader, f"cannot load {HOOK_PATH}"
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    return build
 
 
 @pytest.fixture(scope="session")
@@ -48,8 +36,10 @@ def niederer_case() -> Path:
 
 @pytest.fixture(scope="session")
 def niederer_sim(niederer_case):
-    from scripts.data_loader import SimulationData
-    return SimulationData(str(niederer_case)).load()
+    """The committed example, open for the whole session with every step kept."""
+    from fourdpapers.readers import open_dataset
+
+    return open_dataset(niederer_case, cache_size=None)
 
 
 _PROJECT_ENV = (
@@ -59,7 +49,7 @@ _PROJECT_ENV = (
 
 
 @pytest.fixture
-def paper(tmp_path, monkeypatch, fourdpaper_hook, capsys) -> Paper:
+def paper(tmp_path, monkeypatch, figure_build, capsys) -> Paper:
     """An empty paper project in a temp directory, with the hook pointed at it.
 
     Nothing a test renders can land in the repository's own state/ or .cache/.
@@ -74,7 +64,7 @@ def paper(tmp_path, monkeypatch, fourdpaper_hook, capsys) -> Paper:
         capsys.readouterr()
         code = 0
         try:
-            fourdpaper_hook.main()
+            figure_build.main()
         except SystemExit as exc:
             code = exc.code if isinstance(exc.code, int) else 1
         captured = capsys.readouterr()

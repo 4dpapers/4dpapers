@@ -13,7 +13,7 @@ from pathlib import Path
 import yaml
 
 from dashboard.http import ApiError, ApiHandler
-from fourdpaper.shortcut_resolver import ShortcutResolver
+from fourdpapers.figures.shortcuts import ShortcutResolver
 
 _NAME = re.compile(r"[a-z_][a-z0-9_]*")
 

@@ -6,7 +6,7 @@ import os
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from dashboard.document_signing import sign_html
+from fourdpapers.signing import sign_html
 from tests.test_server_support import ServerTestCase
 
 

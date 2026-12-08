@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render preview artifacts for one uploaded case.
 
-Invoked as a subprocess by dashboard/upload_plugin.py on figure upload, so the
+Invoked (`python -m fourdpapers.figures.preview`) by dashboard/upload_plugin.py on figure upload, so the
 figure-generation code runs in the same execution mode it is proven in (a
 fresh process, like the Quarto pre-render hook) rather than inside the
 dashboard's live Tornado event loop.
@@ -20,8 +20,8 @@ import sys
 import traceback
 from pathlib import Path
 
-from fourdpaper.lib.render import generate_html_figure, generate_png_figure
-from fourdpaper.lib.view import close_sessions, open_session, resolve_time_index, resolve_view
+from fourdpapers.figures.render import generate_html_figure, generate_png_figure
+from fourdpapers.figures.view import close_sessions, open_session, resolve_time_index, resolve_view
 from fourdpapers.project import current_project
 
 
@@ -47,9 +47,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    # Absolute path required: SimulationData's decomposed-case staging
-    # symlinks the raw path string, so a relative --case produces dangling
-    # symlinks in the temp staging dirs.
     case = Path(args.case).resolve()
     session = open_session(case)
     # Fields are read at the step that is rendered, not step 0: solver cases

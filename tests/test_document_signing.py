@@ -31,7 +31,7 @@ def _write_keypair(tmp_path: Path) -> tuple[Path, Path]:
 
 
 def test_sign_and_verify_round_trip(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     signed = sign_html("<html><body>hello</body></html>", private_path, key_id="docker-main")
@@ -45,7 +45,7 @@ def test_sign_and_verify_round_trip(tmp_path):
 
 
 def test_verify_detects_tampering(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     signed = sign_html("<html><body>hello</body></html>", private_path)
@@ -57,7 +57,7 @@ def test_verify_detects_tampering(tmp_path):
 
 
 def test_duplicate_markers_are_rejected(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     signed = sign_html("<html><body>hello</body></html>", private_path)
@@ -105,7 +105,7 @@ def _join(head: str, marker: str, payload: dict) -> str:
 
 
 def test_markup_smuggled_into_the_signature_block_invalidates_it(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     for signed in (sign_html("<html><body>paper</body></html>", private_path),
@@ -117,7 +117,7 @@ def test_markup_smuggled_into_the_signature_block_invalidates_it(tmp_path):
 
 
 def test_signer_identity_and_date_cannot_be_rewritten(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     head, marker, payload = _split(sign_html("<html>paper</html>", private_path, key_id="lab-key"))
@@ -127,7 +127,7 @@ def test_signer_identity_and_date_cannot_be_rewritten(tmp_path):
 
 
 def test_signature_block_must_be_exactly_what_the_signer_wrote(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     signed = sign_html("<html>paper</html>", private_path)
@@ -146,7 +146,7 @@ def test_signature_block_must_be_exactly_what_the_signer_wrote(tmp_path):
 
 
 def test_documents_signed_by_earlier_releases_still_verify(tmp_path):
-    from dashboard.document_signing import verify_signed_html
+    from fourdpapers.signing import verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     signed = _legacy_v1("<html><body>paper</body></html>", private_path, kid="docker-main")
@@ -160,7 +160,7 @@ def test_documents_signed_by_earlier_releases_still_verify(tmp_path):
 
 
 def test_new_signatures_are_version_2_and_resigning_replaces_the_block(tmp_path):
-    from dashboard.document_signing import sign_html, verify_signed_html
+    from fourdpapers.signing import sign_html, verify_signed_html
 
     private_path, public_path = _write_keypair(tmp_path)
     once = sign_html("<html>paper</html>", private_path, key_id="k1")
@@ -175,7 +175,7 @@ def test_new_signatures_are_version_2_and_resigning_replaces_the_block(tmp_path)
 def test_key_id_that_could_not_be_embedded_safely_is_refused(tmp_path):
     import pytest
 
-    from dashboard.document_signing import sign_html
+    from fourdpapers.signing import sign_html
 
     private_path, _ = _write_keypair(tmp_path)
     with pytest.raises(ValueError, match="key id"):

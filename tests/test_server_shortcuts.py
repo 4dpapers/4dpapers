@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import yaml
 
-from fourdpaper.shortcut_resolver import ShortcutResolver
+from fourdpapers.figures.shortcuts import ShortcutResolver
 from tests.test_server_support import ServerTestCase
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from fourdpaper import inject_figures
+from fourdpapers.figures import inject as inject_figures
 
 
 @pytest.fixture

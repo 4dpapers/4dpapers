@@ -12,12 +12,12 @@ requires-python = ">=3.11"
 version = { file = "VERSION" }
 dependencies = { file = "requirements.txt" }
 
-[tool.setuptools]
-# The library lives under a directory whose name starts with a digit, so it
-# cannot be imported by its own path. Map it to an importable name rather
-# than moving it — module moves belong to Phase 2.
-package-dir = { fourdpaper = "_extensions/4dpaper", dashboard = "dashboard", scripts = "scripts" }
-packages = ["fourdpapers", "fourdpapers.readers", "fourdpapers.publish", "fourdpaper", "fourdpaper.lib", "dashboard", "scripts"]
+[tool.setuptools.packages.find]
+include = ["fourdpapers*", "dashboard*"]
+
+[tool.setuptools.package-data]
+"fourdpapers.figures" = ["assets/*.js"]
+dashboard = ["agents.yaml", "static/**/*"]
 
 [tool.ruff]
 line-length = 100

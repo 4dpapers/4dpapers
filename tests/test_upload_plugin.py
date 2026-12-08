@@ -437,8 +437,8 @@ def test_preview_subprocess_is_told_which_workspace_to_write_into(monkeypatch, t
     )
 
     command = captured["command"]
-    assert command[1].endswith("scripts/render_case_preview.py") and os.path.isfile(command[1])
-    assert command[2:] == ["--case", str(tmp_path / "case.foam"), "--fig-id", "fig-case",
+    assert command[1:3] == ["-m", "fourdpapers.figures.preview"]
+    assert command[3:] == ["--case", str(tmp_path / "case.foam"), "--fig-id", "fig-case",
                            "--decimate", "auto", "--html-only"]
     env = captured["kwargs"]["env"]
     assert env["PROJECT_ROOT"] == str(tmp_path) and "QUARTO_PROJECT_DIR" not in env

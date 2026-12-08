@@ -104,14 +104,23 @@ def _dockerfile_copies() -> dict[str, str]:
 def test_image_contains_every_package_the_project_installs():
     """``pip install -e /app`` fails, or imports break at run time, if a package directory is not copied."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    setuptools = project["tool"]["setuptools"]
-    package_dirs = setuptools.get("package-dir", {})
+    include = project["tool"]["setuptools"]["packages"]["find"]["include"]
+    # What setuptools' find_packages(include=...) discovers: every directory
+    # with an __init__.py under the included top-level names.
+    tops = [pattern.rstrip("*") for pattern in include]
+    packages = [
+        init.parent.relative_to(ROOT).as_posix().replace("/", ".")
+        for top in tops
+        for init in sorted((ROOT / top).rglob("__init__.py"))
+    ]
+    assert {"fourdpapers", "fourdpapers.figures", "fourdpapers.readers", "fourdpapers.publish", "dashboard"} <= set(packages)
     copies = _dockerfile_copies()
-    for package in setuptools["packages"]:
-        top = package.split(".")[0]
-        source = package_dirs.get(top, top).split("/")[0]
+    for package in packages:
+        source = package.split(".")[0]
         assert source in copies, f"Dockerfile does not COPY {source}/ (package {package})"
         assert copies[source] == f"/app/{source}"
+    # The library finds the Quarto extension beside its own source tree.
+    assert copies.get("_extensions") == "/app/_extensions"
 
 
 def test_image_contains_the_files_the_server_reads_at_run_time():

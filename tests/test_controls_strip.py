@@ -11,7 +11,7 @@ import base64
 import numpy as np
 import pytest
 
-from fourdpaper.lib.frontend import (
+from fourdpapers.figures.frontend import (
     controls_strip_snippet, multi_actor_extension_snippet, plotly_camera_sync_snippet,
 )
 from tests.fixtures.figures import check_js_syntax, run_figure_js, scripts_in

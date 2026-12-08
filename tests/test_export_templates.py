@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from fourdpaper import export_templates as mod
+from fourdpapers.publish import templates as mod
 
 
 REMOTE_RE = re.compile(r"https?://", re.IGNORECASE)

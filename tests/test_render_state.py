@@ -6,7 +6,7 @@ import json
 import pytest
 import pyvista as pv
 
-from fourdpaper.lib.state import apply_camera, load_camera, select_field_and_time
+from fourdpapers.figures.state import apply_camera, load_camera, select_field_and_time
 from fourdpapers.figure_state import FigureState
 from fourdpapers.project import Project
 

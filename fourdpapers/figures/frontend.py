@@ -2,91 +2,21 @@
 from __future__ import annotations
 
 import json
+from functools import lru_cache
+from pathlib import Path
 
-# The controls IIFE of a vtk.js figure. `__FIGSAFE__` is replaced by the
-# figure id made safe for DOM ids; the data header (FIG_ID, FIELD_DATA,
-# TIME_DATA, …) is prepended by `controls_strip_snippet`.
-#
-# The frame shown on load is applied silently: a figure that merely opens must
-# not save a timestep selection or push its step to its panel siblings, or
-# viewing a paper would override the `time` attributes written in it.
-_TOPBAR_JS = '''  function _b64ToF32(b64){if(!b64)return null;var bin=atob(b64),len=bin.length,bytes=new Uint8Array(len);for(var i=0;i<len;i++)bytes[i]=bin.charCodeAt(i);return new Float32Array(bytes.buffer);}
-  function _getDecodedField(name){if(!_decodedFieldData[name]&&FIELD_DATA[name])_decodedFieldData[name]=_b64ToF32(FIELD_DATA[name]);return _decodedFieldData[name]||null;}
-  function _getDecodedTime(name){if(!_decodedTimeData[name]){var src=TIME_DATA[name]||[];_decodedTimeData[name]=src.map(_b64ToF32);}return _decodedTimeData[name]||[];}
-  function _getTimeRange(name){return TIME_GLOBAL_RANGE[name]||[0.0,1.0];}
-  function _getRenderer(){if(_renderer&&_renderer.getActors)return _renderer;var rw=window.renderWindow;if(rw&&rw.getRenderers){var rs=rw.getRenderers();for(var i=0;i<rs.length;i++){var r=rs[i];if(r&&r.getActors&&r.getActors().length>0){_renderer=r;return r;}}for(var j=0;j<rs.length;j++){if(rs[j]){_renderer=rs[j];return _renderer;}}}return null;}
-  function _findMeshActor(){if(!window.__4dp_global_probe){window.__4dp_global_probe=true;var hits=Object.keys(window).filter(function(k){return /vtk|render|view|trame|scene|loca/i.test(k);});hits.forEach(function(k){try{var v=window[k];}catch(_){}});var canvases=document.querySelectorAll("canvas");canvases.forEach(function(c,ci){var keys=Object.keys(c).filter(function(k){return /vtk|render/i.test(k);});});try{var pIfr=parent&&parent.window;}catch(_){}try{var olv=window.OfflineLocalView;if(olv){["getRenderer","getRenderWindow","getRenderers","getViewer","getView","render","scene","viewer"].forEach(function(m){});}}catch(e){}try{var cs=document.querySelectorAll("canvas");if(cs&&cs[0]){var c=cs[0];var ck=[];for(var key in c){if(/vtk|render/i.test(key))ck.push(key);}}}catch(_){}}var r=_getRenderer();if(!r){if(!window.__4dp_no_r){window.__4dp_no_r=true;}return null;}if(!window.__4dp_probed){window.__4dp_probed=true;var rw=window.renderWindow;var rs=rw&&rw.getRenderers?rw.getRenderers():[];rs.forEach(function(rr,ri){var acts=rr.getActors?rr.getActors():[];var props=rr.getViewProps?rr.getViewProps():[];var all=[].concat(acts).concat(props);all.forEach(function(a,ai){var m=a&&a.getMapper&&a.getMapper();var d=m&&m.getInputData&&m.getInputData();var pd=d&&d.getPointData&&d.getPointData();var arrs=[];if(pd&&pd.getNumberOfArrays){for(var k=0;k<pd.getNumberOfArrays();k++){var arr=pd.getArrayByIndex&&pd.getArrayByIndex(k);arrs.push(arr&&arr.getName&&arr.getName());}}});});}var acts=r.getActors?r.getActors():[];var props=r.getViewProps?r.getViewProps():[];var all=[].concat(acts).concat(props);for(var i=0;i<all.length;i++){var a=all[i],m=a&&a.getMapper&&a.getMapper(),d=m&&m.getInputData&&m.getInputData();if(d&&d.getPointData&&d.getPointData())return a;}return null;}
-  function _getScalarTarget(){_meshActor=_meshActor||_findMeshActor();if(!_meshActor){return null;}var mapper=_meshActor.getMapper&&_meshActor.getMapper();var input=mapper&&mapper.getInputData&&mapper.getInputData();var pd=input&&input.getPointData&&input.getPointData();var scalars=pd&&pd.getScalars&&pd.getScalars();if(!mapper||!input||!pd||!scalars){return null;}return {mapper:mapper,input:input,pd:pd,scalars:scalars};}
-  function _applyScalarArray(arr,range,name){var t=_getScalarTarget();if(!t||!arr){return false;}var next=t.pd&&t.pd.getArrayByName?t.pd.getArrayByName(_displayScalarName):null;if(next&&next.setData){next.setData(arr,1);}else if(t.pd&&t.pd.getScalars&&t.pd.getScalars()&&t.pd.getScalars().setData){next=t.pd.getScalars();next.setData(arr,1);}else if(t.scalars&&t.scalars.newClone){next=t.scalars.newClone();if(next.setNumberOfComponents)next.setNumberOfComponents(1);if(next.setData)next.setData(arr,1);}else if(t.scalars&&t.scalars.newInstance){next=t.scalars.newInstance({numberOfComponents:1,values:arr});}else {return false;}if(next&&next.setName)next.setName(_displayScalarName);if(next&&t.pd.addArray)t.pd.addArray(next);if(_displayScalarName&&t.pd.setActiveScalars)t.pd.setActiveScalars(_displayScalarName);if(next&&t.pd.setScalars)t.pd.setScalars(next);if(next&&next.modified)next.modified();if(t.pd.modified)t.pd.modified();if(t.input.modified)t.input.modified();if(t.mapper.setColorByArrayName)t.mapper.setColorByArrayName(_displayScalarName);if(t.mapper.setScalarModeToUsePointData)t.mapper.setScalarModeToUsePointData();if(t.mapper.setScalarVisibility)t.mapper.setScalarVisibility(true);if(range&&t.mapper.setScalarRange)t.mapper.setScalarRange(range[0],range[1]);if(t.mapper.mapScalars)t.mapper.mapScalars(t.input,1.0);if(t.mapper.modified)t.mapper.modified();if(_meshActor.modified)_meshActor.modified();var _sbrw=window.renderWindow;if(_sbrw&&_sbrw.getRenderers){var _sbrs=_sbrw.getRenderers();for(var _sbi=0;_sbi<_sbrs.length;_sbi++){var _sbp=[].concat(_sbrs[_sbi].getActors?_sbrs[_sbi].getActors():[]).concat(_sbrs[_sbi].getViewProps?_sbrs[_sbi].getViewProps():[]);for(var _sbj=0;_sbj<_sbp.length;_sbj++){var _sba=_sbp[_sbj];if(_sba.getClassName&&_sba.getClassName().indexOf('ScalarBar')>=0){if(name&&_sba.setAxisLabel)_sba.setAxisLabel(name);var _sbl=_sba.getScalarsToColors&&_sba.getScalarsToColors();if(_sbl&&range&&_sbl.setMappingRange){_sbl.setMappingRange(range[0],range[1]);if(_sbl.updateRange)_sbl.updateRange();}if(_sba.modified)_sba.modified();}}}}if(window.renderWindow){window.renderWindow.render();}return true;}
-  function _emitTimeSync(){if(TIME_DATA[ACTIVE_FIELD]&&TIME_DATA[ACTIVE_FIELD].length>1)parent.postMessage({type:"4dpaper-time",fig_id:FIG_ID,idx:_timeIdx,source_idx:(typeof TIME_INDICES!=="undefined"?TIME_INDICES[_timeIdx]:_timeIdx),playing:_timePlaying},"*");}
-  function _setTimeFrame(idx,silent){var frames=_getDecodedTime(ACTIVE_FIELD);if(!frames||idx<0||idx>=frames.length){return;}_timeIdx=idx;var slider=document.getElementById("cs-time-slider-__FIGSAFE__");if(slider)slider.value=String(idx);var label=document.getElementById("cs-time-val-__FIGSAFE__");if(label)label.textContent=(TIME_LABELS[idx]||String(idx));var arr=frames[idx];if(arr)_applyScalarArray(arr,_getTimeRange(ACTIVE_FIELD),ACTIVE_FIELD);if(!silent){_emitTimeSync();parent.postMessage({type:"4dpaper-field-update",fig_id:FIG_ID,data:{time:(typeof TIME_INDICES!=="undefined"?TIME_INDICES[idx]:idx)}},"*");}if(window['__4dp_onframe___FIGSAFE__'])window['__4dp_onframe___FIGSAFE__'](idx);}
-  function _setPlaying(v,silent){_timePlaying=!!v;var btn=document.getElementById("cs-play-__FIGSAFE__");if(btn)btn.innerHTML=_timePlaying?"&#x23F8;":"&#x25B6;";if(!_timePlaying&&_timeRaf){cancelAnimationFrame(_timeRaf);_timeRaf=0;}if(!silent)_emitTimeSync();}
-  function _tickTime(ts){if(!_timePlaying)return;if(!_timeLastTs)_timeLastTs=ts;if(ts-_timeLastTs>=180){var frames=_getDecodedTime(ACTIVE_FIELD);if(frames&&frames.length){_setTimeFrame((_timeIdx+1)%frames.length);} _timeLastTs=ts;}_timeRaf=requestAnimationFrame(_tickTime);}
-  function _bindControls(){if(_controlsBound)return;_controlsBound=true;var slider=document.getElementById("cs-time-slider-__FIGSAFE__");if(slider)slider.addEventListener("input",function(){_setPlaying(false,true);_setTimeFrame(parseInt(this.value||"0",10)||0);});var play=document.getElementById("cs-play-__FIGSAFE__");if(play)play.addEventListener("click",function(){if(_locked){if(typeof _showLockedBadge==="function")_showLockedBadge();return;}var nv=!_timePlaying;_setPlaying(nv);_timeLastTs=0;if(nv)_timeRaf=requestAnimationFrame(_tickTime);});var fieldSel=document.getElementById("cs-field-sel-__FIGSAFE__");if(fieldSel)fieldSel.addEventListener("change",function(){var f=this.value,arr=_getDecodedField(f),range=FIELD_RANGES[f];if(arr&&_applyScalarArray(arr,range,f)){ACTIVE_FIELD=f;var badge=document.getElementById("cs-field-badge-__FIGSAFE__");if(badge){badge.textContent=f;badge.style.display="inline-block";badge.style.background="rgba(74,158,255,0.18)";badge.style.color="#9ecbff";setTimeout(function(){badge.style.display="none";},900);}if(TIME_DATA[f]&&TIME_DATA[f].length>_timeIdx){_setTimeFrame(_timeIdx);}parent.postMessage({type:"4dpaper-field-update",fig_id:FIG_ID,data:{field:f}},"*");}});if(TIME_DATA[ACTIVE_FIELD]&&TIME_DATA[ACTIVE_FIELD].length>1){var label=document.getElementById("cs-time-val-__FIGSAFE__");if(label)label.textContent=(TIME_LABELS[_timeIdx]||String(_timeIdx));}}
-  function _setLocked(v){
-    _locked=v;if(v){_setPlaying(false);}
-    var w=document.getElementById("cs-lock-widget-__FIGSAFE__");
-    if(w)w.innerHTML=v?"&#x1F512;":"&#x1F513;";
-    var s=document.getElementById("cs-lock-shield-__FIGSAFE__");
-    if(s)s.style.display=v?"block":"none";
-    var rw=window.renderWindow;
-    var i=(rw&&rw.getInteractor?rw.getInteractor():null);
-    if(i&&i.setEnabled)i.setEnabled(v?0:1);
-    var c=_cont||(i&&i.getContainer?i.getContainer():null);
-    if(c&&c.style){c.style.pointerEvents=v?"none":"";c.style.touchAction=v?"none":"";}
-    if(v&&i&&i.stopAnimating)i.stopAnimating();
-  }
-  function _n3(v){var l=Math.sqrt(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);return l<1e-10?[0,0,1]:[v[0]/l,v[1]/l,v[2]/l];}
-  function _cr(a,b){return[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
-  function _dt(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
-  function _rot(v,ax,deg){var a=_n3(ax),x=v[0],y=v[1],z=v[2],c=Math.cos(deg*Math.PI/180),s=Math.sin(deg*Math.PI/180),d=a[0]*x+a[1]*y+a[2]*z;return[x*c+(a[1]*z-a[2]*y)*s+a[0]*d*(1-c),y*c+(a[2]*x-a[0]*z)*s+a[1]*d*(1-c),z*c+(a[0]*y-a[1]*x)*s+a[2]*d*(1-c)];}
-  window.csSetView___FIGSAFE__=function(dir,vup){if(!_renderer || _locked)return;var cam=_renderer.getActiveCamera(),fp=cam.getFocalPoint(),dist=cam.getDistance(),pn=_n3(dir),up=vup?_n3(vup):((Math.abs(pn[2])>0.9)?[0,1,0]:[0,0,1]);cam.setPosition(fp[0]+pn[0]*dist,fp[1]+pn[1]*dist,fp[2]+pn[2]*dist);cam.setViewUp(up[0],up[1],up[2]);cam.setFocalPoint(fp[0],fp[1],fp[2]);_renderer.resetCameraClippingRange();if(window.renderWindow)window.renderWindow.render();_sendCam(_renderer);};
-  window.csRotate___FIGSAFE__=function(dx,dy){if(!_renderer || _locked)return;var cam=_renderer.getActiveCamera(),pos=cam.getPosition(),fp=cam.getFocalPoint(),vup=cam.getViewUp(),rel=[pos[0]-fp[0],pos[1]-fp[1],pos[2]-fp[2]],right=_n3(_cr(rel,vup)),pitch=_rot(rel,right,dy),yawAxis=_n3(vup),yaw=_rot(pitch,yawAxis,dx);cam.setPosition(fp[0]+yaw[0],fp[1]+yaw[1],fp[2]+yaw[2]);cam.setViewUp(vup[0],vup[1],vup[2]);_renderer.resetCameraClippingRange();if(window.renderWindow)window.renderWindow.render();_sendCam(_renderer);};
-  var _camLastSent=0,_camWatchSig="",_camSuppressUntil=0;
-  function _camData(r){var c=r.getActiveCamera();return{position:c.getPosition(),focal_point:c.getFocalPoint(),view_up:c.getViewUp(),parallel_scale:c.getParallelScale(),parallel_projection:c.getParallelProjection()?1:0};}
-  function _camSigFromData(d){return JSON.stringify([d.position,d.focal_point,d.view_up,d.parallel_scale,d.parallel_projection]);}
-  function _camSig(r){return _camSigFromData(_camData(r));}
-  function _markCamApplied(d){_camSuppressUntil=Date.now()+160;_camWatchSig=_camSigFromData(d);}
-  function _postCam(r){var d=_camData(r);_camWatchSig=_camSigFromData(d);parent.postMessage({type:"4dpaper-camera",fig_id:FIG_ID,camera:d},"*");}
-  function _sendCam(r){if(_locked)return;var now=Date.now();if(now<_camSuppressUntil)return;if(now-_camLastSent<40)return;_camLastSent=now;_postCam(r);}
-  function _watchCam(){if(_renderer&&!_locked&&Date.now()>=_camSuppressUntil){var sig=_camSig(_renderer);if(_camWatchSig&&sig!==_camWatchSig)_sendCam(_renderer);_camWatchSig=sig;}requestAnimationFrame(_watchCam);}
-  var _svg=null;
-  function _drawAxes(){if(!_renderer||!_svg)return;var cam=_renderer.getActiveCamera(),pos=cam.getPosition(),fp=cam.getFocalPoint(),vup=cam.getViewUp(),vd=_n3([fp[0]-pos[0],fp[1]-pos[1],fp[2]-pos[2]]),right=_n3(_cr(vd,vup)),up=_cr(right,vd),cx=28,cy=28,R=22;function proj(v){return[cx+R*_dt(v,right),cy-R*_dt(v,up)];}var axes=[{w:[1,0,0],col:"#ff6666",lcol:"#ff9999",lbl:"X",hpd:'data-dir="1,0,0"'},{w:[0,1,0],col:"#66cc66",lcol:"#99cc99",lbl:"Y",hpd:'data-dir="0,1,0"'},{w:[0,0,1],col:"#6699ff",lcol:"#99aaff",lbl:"Z",hpd:'data-dir="0,0,1"'}];var h="";axes.forEach(function(ax){var tip=proj(ax.w),tx=tip[0].toFixed(1),ty=tip[1].toFixed(1),dx=tip[0]-cx,dy=tip[1]-cy,len=Math.sqrt(dx*dx+dy*dy)||1,nx=-dy/len*3.5,ny=dx/len*3.5,bx1=(tip[0]-dx/len*7+nx).toFixed(1),by1=(tip[1]-dy/len*7+ny).toFixed(1),bx2=(tip[0]-dx/len*7-nx).toFixed(1),by2=(tip[1]-dy/len*7-ny).toFixed(1);h+='<line x1="'+cx+'" y1="'+cy+'" x2="'+tx+'" y2="'+ty+'" '+ax.hpd+' stroke="'+ax.col+'" stroke-width="2.5"/>';h+='<polygon points="'+tx+","+ty+" "+bx1+","+by1+" "+bx2+","+by2+'" '+ax.hpd+' fill="'+ax.col+'"/>';h+='<text x="'+(tip[0]+dx/len*5).toFixed(1)+'" y="'+(tip[1]+dy/len*5+3).toFixed(1)+'" '+ax.hpd+' font-size="9" fill="'+ax.lcol+'" font-family="monospace">'+ax.lbl+'</text>';});_svg.innerHTML=h;}
-  function _axLoop(){_drawAxes();requestAnimationFrame(_axLoop);}
-  (function _wR(){
-    var rw=window.renderWindow;
-    var r=_getRenderer();
-    if(r){
-          var i=rw&&rw.getInteractor?rw.getInteractor():null;_cont=i?i.getContainer():null;
-          if(_cont){
-            _cont.addEventListener("mouseenter",function(){_isHovered=true;window.focus();});
-            _cont.addEventListener("mouseleave",function(){_isHovered=false;});
-            _cont.addEventListener("wheel",function(e){e.preventDefault();},{passive:false});
-          }
-          _bindControls();
-          _svg=document.getElementById("cs-svg-axes-__FIGSAFE__");if(_svg){_svg.addEventListener("click",function(e){var dv=e.target.getAttribute("data-dir");if(!dv)return;if(_locked){if(typeof _showLockedBadge==="function")_showLockedBadge();return;}csSetView___FIGSAFE__(dv.split(",").map(Number));});_axLoop();}
-          if(TIME_DATA[ACTIVE_FIELD]&&TIME_DATA[ACTIVE_FIELD].length>1)_setTimeFrame(_timeIdx,true);
-          document.addEventListener("pointerup",function(){_sendCam(_renderer);});
-          document.addEventListener("mouseup",function(){_sendCam(_renderer);});
-          document.addEventListener("touchend",function(){_sendCam(_renderer);});
-          _camWatchSig=_camSig(r);_watchCam();
-          if(_locked)_setLocked(true);
-          if(_pendingCam&&!_locked){var _pc=_pendingCam;_pendingCam=null;var _pcc=r.getActiveCamera();if(_pc.position)_pcc.setPosition(_pc.position[0],_pc.position[1],_pc.position[2]);if(_pc.focal_point)_pcc.setFocalPoint(_pc.focal_point[0],_pc.focal_point[1],_pc.focal_point[2]);if(_pc.view_up)_pcc.setViewUp(_pc.view_up[0],_pc.view_up[1],_pc.view_up[2]);if(_pc.parallel_scale!=null)_pcc.setParallelScale(_pc.parallel_scale);if(_pc.parallel_projection!=null)_pcc.setParallelProjection(!!_pc.parallel_projection);r.resetCameraClippingRange();window.renderWindow.render();_markCamApplied(_pc);}
-          return;
-    }
-    setTimeout(_wR,200);
-  })();
-  _bindControls();
-  window.addEventListener("message",function(e){
-    if(!e.data)return;var d=e.data;
-    if(d.type==="4dpaper-camera-apply"){if(_locked)return;var r=_getRenderer();if(!r){_pendingCam=d.camera;return;}var cam=d.camera,c=r.getActiveCamera();if(cam.position)c.setPosition(cam.position[0],cam.position[1],cam.position[2]);if(cam.focal_point)c.setFocalPoint(cam.focal_point[0],cam.focal_point[1],cam.focal_point[2]);if(cam.view_up)c.setViewUp(cam.view_up[0],cam.view_up[1],cam.view_up[2]);if(cam.parallel_scale!=null)c.setParallelScale(cam.parallel_scale);if(cam.parallel_projection!=null)c.setParallelProjection(!!cam.parallel_projection);r.resetCameraClippingRange();window.renderWindow.render();_markCamApplied(cam);}
-    else if(d.type==="4dpaper-time-apply"&&d.fig_id!==FIG_ID){_setPlaying(!!d.playing,true);_timeLastTs=0;var _ti=parseInt(d.idx||"0",10)||0;if(d.source_idx!=null&&typeof TIME_INDICES!=="undefined"&&TIME_INDICES.length){var _src=parseInt(d.source_idx||"0",10)||0,_best=0,_bd=Math.abs(TIME_INDICES[0]-_src);for(var _i=1;_i<TIME_INDICES.length;_i++){var _dd=Math.abs(TIME_INDICES[_i]-_src);if(_dd<_bd){_best=_i;_bd=_dd;}}_ti=_best;}_setTimeFrame(_ti,true);}
-    else if(d.type==="4dpaper-lock-state"&&d.fig_id===FIG_ID)_setLocked(!!d.locked);
-    else if(d.type==="4dpaper-lock-ack"&&d.fig_id===FIG_ID){if(d.status!=="ok")_setLocked(!_locked);}
-    else if(d.type==="4dpaper-lock-all")_setLocked(!!d.locked);
-    else if(d.type==="4dpaper-hide-lock-btn"){var w=document.getElementById("cs-lock-widget-__FIGSAFE__");if(w)w.style.display="none";var s=document.getElementById("cs-lock-sep-__FIGSAFE__");if(s)s.style.display="none";}
-  });
-  window.addEventListener("keydown",function(e){if(!_renderer||!_isHovered||_locked)return;var k=e.key.toLowerCase();if(k==="x")csSetView___FIGSAFE__([1,0,0],[0,0,1]);else if(k==="y")csSetView___FIGSAFE__([0,1,0],[0,0,1]);else if(k==="z")csSetView___FIGSAFE__([0,0,1],[0,1,0]);else if(k==="i")csSetView___FIGSAFE__([1,1,1],[0,0,1]);else if(e.key==="ArrowUp")csRotate___FIGSAFE__(0,-90);else if(e.key==="ArrowDown")csRotate___FIGSAFE__(0,90);else if(e.key==="ArrowLeft")csRotate___FIGSAFE__(-90,0);else if(e.key==="ArrowRight")csRotate___FIGSAFE__(90,0);if(e.key.startsWith("Arrow"))e.preventDefault();});'''
+_ASSETS = Path(__file__).resolve().parent / "assets"
+
+
+@lru_cache(maxsize=1)
+def _controls_script() -> str:
+    """The body of the figure controls, with its leading comment removed."""
+    text = (_ASSETS / "figure-controls.js").read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    first = next(i for i, line in enumerate(lines) if not line.startswith("//"))
+    return "".join(lines[first:]).rstrip("\n")
+
+
 
 
 def _dom_safe(fig_id: str) -> str:
@@ -239,7 +169,7 @@ def controls_strip_snippet(
         )
     script = (
         f"<script>var TIME_INDICES = {_js(list(time_indices))};</script>\n"
-        "<script>\n(function(){\n" + header + _TOPBAR_JS.replace("__FIGSAFE__", fig_id_safe)
+        "<script>\n(function(){\n" + header + _controls_script().replace("__FIGSAFE__", fig_id_safe)
         + lock_js + "\n})();\n</script>\n"
     )
     return topbar + corner + lock_shield + script

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fourdpapers.project import Project
+from fourdpapers.project import Project, extension_dir
 
 from .errors import InvalidRequest, TargetNotFound
 
@@ -43,9 +43,7 @@ def resolve_target(project: Project, target: str | None) -> Path:
 
 
 def csl_directory() -> Path:
-    import fourdpaper.export_templates as anchor
-
-    return Path(anchor.__file__).resolve().parent / "csl"
+    return extension_dir() / "csl"
 
 
 def resolve_csl(style: str | None) -> Path | None:

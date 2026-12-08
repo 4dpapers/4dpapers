@@ -9,9 +9,9 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from fourdpaper.lib import view as view_mod
-from fourdpaper.lib.render import generate_html_figure, generate_png_figure
-from fourdpaper.lib.view import (
+from fourdpapers.figures import view as view_mod
+from fourdpapers.figures.render import generate_html_figure, generate_png_figure
+from fourdpapers.figures.view import (
     as_point_scalar, cap_frames, finite_range, open_session, resolve_multi_view,
     resolve_time_index, resolve_view, timeline_steps,
 )
@@ -75,7 +75,7 @@ class TestScalars:
 class TestResolveView:
     def test_range_spans_the_timeline_not_just_the_shown_step(self, niederer_case, niederer_sim):
         view = resolve_view(niederer_case, field="Vm", time_spec="first")
-        per_step = [np.asarray(niederer_sim.get_mesh(i).point_data["Vm"], dtype=np.float32) for i in range(8)]
+        per_step = [np.asarray(niederer_sim.mesh(i).point_data["Vm"], dtype=np.float32) for i in range(8)]
         assert view.step == 0
         assert view.clim() == pytest.approx([min(a.min() for a in per_step), max(a.max() for a in per_step)])
         assert view.clim()[1] > per_step[0].max()

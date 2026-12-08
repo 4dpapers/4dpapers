@@ -37,7 +37,7 @@ READ_TABLE = [
     ("DASHBOARD/static/js/x.js", False),
     ("_extensions/4dpaper/_extension.yml", False),
     ("_Extensions/4dpaper/x.yml", False),
-    ("scripts/data_loader.py", False),
+    ("scripts/verify_signed_html.py", False),
     ("tests/test_x.py", False),
     ("venv/lib/site.py", False),
     ("node_modules/x/index.js", False),

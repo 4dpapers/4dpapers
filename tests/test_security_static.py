@@ -68,6 +68,17 @@ class FileApiTest(ServerTestCase):
                 assert response.code == 403, (path, response.code, response.body[:80])
                 assert b"SECRET" not in response.body and b"secret" not in response.body
 
+    def test_every_kind_of_key_material_is_denied(self):
+        """The old server's test listed these suffixes; the new suite kept only .pem."""
+        for name in ("tls.key", "tls.crt", "site.cert", "bundle.p12", "identity.pfx", "sub/dir/Server.KEY"):
+            self.write(name, "KEYMATERIAL")
+            with self.subTest(name=name):
+                response = self.read(name)
+                assert response.code == 403, (name, response.code)
+                assert b"KEYMATERIAL" not in response.body
+        listed = [entry["path"] for entry in self.data(self.get("/api/files"))["files"]]
+        assert not [path for path in listed if path.lower().endswith((".key", ".crt", ".cert", ".p12", ".pfx"))]
+
     def test_denied_writes_in_every_spelling(self):
         for path in (
             "Dashboard/static/js/zz_probe.js", "dashboard/static/js/zz_probe.js",

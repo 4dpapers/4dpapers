@@ -1,10 +1,12 @@
-#!/usr/bin/env python3
-"""Quarto pre-render hook: generate the assets of every 4d-* figure.
+"""Generate the assets of every 4d-* figure of a paper.
 
 For each figure shortcode in the documents being rendered this writes the
 interactive HTML and the static PNG into `state/figures/`, where the Lua
 filter picks them up. A figure whose inputs are unchanged is skipped. A
 figure that cannot be generated fails the render.
+
+`main()` is what the Quarto pre-render hook (`_extensions/4dpaper/4dpaper.py`)
+runs; `build_figures(project, ...)` is the same thing as a function.
 """
 from __future__ import annotations
 
@@ -13,53 +15,24 @@ import sys
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
-_here = Path(__file__).resolve()
+from fourdpapers.figure_state import FigureState
+from fourdpapers.project import Project, current_project
 
-try:
-    import fourdpaper.lib
-except ModuleNotFoundError as _exc:
-    if _exc.name == "fourdpaper" or (_exc.name or "").startswith("fourdpaper."):
-        sys.exit(
-            "4dpaper.py: cannot import the 'fourdpaper' package "
-            f"({_exc}).\n\n"
-            "This pre-render hook requires the project to be installed as a\n"
-            "package. From the project root, with the project's virtualenv\n"
-            "active, run:\n\n"
-            "    pip install -e .\n"
-        )
-    raise
-
-# The imported package must be the source tree this hook lives in, or figures
-# would silently be built from a different copy of the code.
-_expected_lib = (_here.parent / "lib").resolve()
-_imported_lib = Path(fourdpaper.lib.__file__).resolve().parent
-if _imported_lib != _expected_lib:
-    print(
-        f"ERROR: the fourdpaper package resolves to {_imported_lib}, but this "
-        f"hook lives in {_here.parent}. Figures would be built from a different "
-        f"copy of the code. Reinstall from this project: pip install -e .",
-        file=sys.stderr,
-    )
-    sys.exit(1)
-
-from fourdpapers.figure_state import FigureState  # noqa: E402
-from fourdpapers.project import Project, current_project  # noqa: E402
-
-from fourdpaper.lib.graph import generate_graph_figure  # noqa: E402
-from fourdpaper.lib.parser import (  # noqa: E402
+from .graph import generate_graph_figure
+from .parser import (
     Document, GraphPanelSpec, GraphSpec, ImageSpec, MultiImageSpec, PanelSpec,
     TimeseriesSpec, VideoSpec, parse_document,
 )
-from fourdpaper.lib.render import (  # noqa: E402
+from .render import (
     PanelCell, generate_html_figure, generate_multi_image_html, generate_multi_image_png,
     generate_panel, generate_png_figure, generate_video_figure,
 )
-from fourdpaper.lib.state import load_styles, resolve_style, select_field_and_time  # noqa: E402
-from fourdpaper.lib.timeseries import expand_timeseries_steps, planned_frame_count  # noqa: E402
-from fourdpaper.lib.utils import (  # noqa: E402
+from .state import load_styles, resolve_style, select_field_and_time
+from .timeseries import expand_timeseries_steps, planned_frame_count
+from .utils import (
     code_fingerprint, fingerprint, outputs_fresh, read_json, resolve_src_path, source_signature, write_meta,
 )
-from fourdpaper.lib.view import close_sessions, open_session, resolve_multi_view, resolve_view  # noqa: E402
+from .view import close_sessions, open_session, resolve_multi_view, resolve_view
 
 
 def _log(message: str) -> None:

@@ -27,7 +27,7 @@ from dashboard.http import ApiError, ApiHandler
 from dashboard.settings import APP_ROOT
 from fourdpapers import workspace
 
-_PREVIEW_SCRIPT = APP_ROOT / "scripts" / "render_case_preview.py"
+_PREVIEW_MODULE = "fourdpapers.figures.preview"
 
 # One preview render (HTML + PNG) of a 158-timestep cardiac case took ~90 s on
 # an M-series laptop.
@@ -139,7 +139,7 @@ def _run_preview_subprocess(
     ``project_root`` tells the script which workspace receives the figure.
     """
     command = [
-        sys.executable, str(_PREVIEW_SCRIPT),
+        sys.executable, "-m", _PREVIEW_MODULE,
         "--case", str(case_path),
         "--fig-id", fig_id,
         "--decimate", decimate,

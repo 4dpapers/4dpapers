@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from dashboard.document_signing import verify_signed_html
+from fourdpapers.signing import verify_signed_html
 from fourdpapers.project import Project
 from fourdpapers.publish import (
     InvalidRequest,
@@ -181,6 +181,47 @@ def test_templated_export_is_signed_last_and_verifies(bare_project, tmp_path, mo
 
 
 # Findings of the wave 1 review
+
+
+def test_a_paper_with_a_python_cell_renders(bare_project):
+    """The image shipped without a Jupyter kernel after `panel` was dropped from
+    the requirements: the starter paper (`jupyter: python3`) could not compile."""
+    (bare_project.root / "main.qmd").write_text(
+        "---\ntitle: Cells\njupyter: python3\n---\n\n```{python}\nprint('CELL_OUTPUT', 6 * 7)\n```\n",
+        encoding="utf-8",
+    )
+    log: list[str] = []
+    result = publish(bare_project, None, "preview", None, log)
+    assert "CELL_OUTPUT 42" in result.path.read_text(encoding="utf-8"), "\n".join(log[-20:])
+
+
+
+def _fake_quarto(tmp_path: Path, monkeypatch, output: str) -> None:
+    fake = tmp_path / "quarto"
+    fake.write_text(f'#!/bin/sh\nmkdir -p _output && printf "%%PDF-1.7\\n%2000s\\n%%%%EOF\\n" x > _output/{output}\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr("fourdpapers.publish.quarto.find_quarto", lambda: str(fake))
+
+
+def test_remote_images_in_a_pdf_are_allowed_only_on_request(bare_project, tmp_path, monkeypatch):
+    """FOURD_PDF_ALLOW_REMOTE reaches publish() as allow_remote."""
+    (bare_project.root / "main.qmd").write_text("# T\n\n![x](https://example.com/a.png)\n", encoding="utf-8")
+    _fake_quarto(tmp_path, monkeypatch, "main.pdf")
+    with pytest.raises(InvalidRequest, match="Remote resources are disabled"):
+        publish(bare_project, None, "pdf", None, [])
+    assert publish(bare_project, None, "pdf", None, [], allow_remote=True).path.name == "main.pdf"
+
+
+def test_stale_quarto_scratch_state_is_cleared_before_a_render(bare_project, tmp_path, monkeypatch):
+    stale = [bare_project.root / ".quarto" / "project-cache" / "db", bare_project.root / "main_files" / "old.js"]
+    kept = bare_project.root / ".quarto" / "other" / "keep"
+    for path in [*stale, kept]:
+        path.parent.mkdir(parents=True)
+        path.write_text("x")
+    _fake_quarto(tmp_path, monkeypatch, "main.pdf")
+    publish(bare_project, None, "pdf", None, [])
+    assert not any(path.exists() for path in stale) and kept.exists()
+
 
 
 _SUBRESOURCE = __import__("re").compile(

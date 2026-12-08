@@ -9,12 +9,10 @@ import sys
 from functools import lru_cache
 from pathlib import Path
 
-# The library should not depend on the server package; document signing is
-# due to move out of `dashboard`.
-from dashboard.document_signing import sign_html_file_if_configured
 from fourdpapers.project import Project, current_project
+from fourdpapers.signing import sign_html_file_if_configured
 
-from ..shortcut_resolver import ShortcutResolver
+from .shortcuts import ShortcutResolver
 
 
 def sign_output_html(output_path: Path) -> None:
@@ -54,11 +52,18 @@ def fingerprint(payload: dict) -> str:
 
 
 def code_fingerprint() -> str:
-    """Digest of the generator code, so figures are rebuilt when it changes."""
-    package_dir = Path(__file__).resolve().parent.parent
+    """Digest of everything that turns data into a figure, so figures are
+    rebuilt when any of it changes: this package, the readers, and the
+    versions of the libraries that draw."""
+    import pyvista
+    import vtk
+
+    package_dir = Path(__file__).resolve().parent
     digest = hashlib.sha256()
-    for path in sorted([*package_dir.glob("lib/*.py"), package_dir / "4dpaper.py"]):
-        digest.update(path.name.encode())
+    digest.update(f"pyvista {pyvista.__version__} vtk {vtk.vtkVersion.GetVTKVersion()}".encode())
+    sources = [*package_dir.glob("*.py"), *package_dir.glob("assets/*"), *(package_dir.parent / "readers").glob("*.py")]
+    for path in sorted(sources):
+        digest.update(str(path.relative_to(package_dir.parent)).encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
 

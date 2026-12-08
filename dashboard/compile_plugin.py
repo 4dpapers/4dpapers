@@ -15,7 +15,7 @@ from typing import Any
 
 from dashboard.file_plugin import save_files
 from dashboard.http import ApiError, ApiHandler
-from fourdpaper.export_templates import TEMPLATES
+from fourdpapers.publish.templates import TEMPLATES
 from fourdpapers.publish import (
     InvalidRequest,
     PublishError,

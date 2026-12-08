@@ -2,7 +2,7 @@
 
 Handlers receive a ``Settings`` through the application and never consult the
 environment themselves. The signing key variables (``FOURD_SIGNING_*``) are
-the exception: they are read by ``dashboard.document_signing`` because the
+the exception: they are read by ``fourdpapers.signing`` because the
 Quarto render hooks sign figures in a separate process.
 """
 from __future__ import annotations

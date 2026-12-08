@@ -58,7 +58,7 @@ def test_video_frames_follow_a_mesh_that_changes(paper, screenshots):
 
 
 def test_decimated_figure_does_not_misread_a_step_with_another_point_count(paper):
-    from fourdpaper.lib.view import close_sessions, resolve_view
+    from fourdpapers.figures.view import close_sessions, resolve_view
 
     def field_is_x(resolution: int) -> pv.PolyData:
         mesh = pv.Plane(i_resolution=resolution, j_resolution=resolution).triangulate()
@@ -202,7 +202,7 @@ def test_deleting_the_saved_camera_regenerates_the_figure(paper, screenshots):
 def test_a_failed_build_is_not_mistaken_for_a_finished_one(paper, monkeypatch):
     """A panel that failed half way had already replaced its first cell; putting
     the shortcode back made the old fingerprint match and the mix was kept."""
-    from fourdpaper.lib import render
+    from fourdpapers.figures import render
 
     plane(value=1.0).save(paper.root / "a.vtp")
 
@@ -290,7 +290,7 @@ def dense(n: int = 5000) -> tuple[list[float], list[float]]:
 
 
 def test_graph_simplification_leaves_small_and_non_linear_traces_alone():
-    from fourdpaper.lib.graph import _simplify_traces
+    from fourdpapers.figures.graph import _simplify_traces
 
     xs, ys = dense()
     figure = {
@@ -313,7 +313,7 @@ def test_graph_simplification_leaves_small_and_non_linear_traces_alone():
 
 
 def test_comment_opener_inside_inline_code_does_not_hide_later_figures():
-    from fourdpaper.lib.parser import iter_shortcodes
+    from fourdpapers.figures.parser import iter_shortcodes
 
     text = (
         "Write `<!--` to open a comment.\n\n"

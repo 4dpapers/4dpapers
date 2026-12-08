@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from fourdpaper.lib.state import load_styles, resolve_style
+from fourdpapers.figures.state import load_styles, resolve_style
 from tests.fixtures.figures import shortcode
 
 CONFIG = {

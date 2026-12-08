@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from fourdpaper.lib.utils import (
+from fourdpapers.figures.utils import (
     source_signature,
     code_fingerprint, fingerprint, outputs_fresh, resolve_src_path, write_meta,
 )

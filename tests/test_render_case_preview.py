@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 import dashboard.upload_plugin as upload_plugin
-from scripts.render_case_preview import _select_field
+from fourdpapers.figures.preview import _select_field
 from tests.fixtures.figures import read_figure_html
 
 _PROJECT_ROOT = Path(__file__).parent.parent
@@ -45,7 +45,7 @@ def _run_script(tmp_path, *extra: str) -> subprocess.CompletedProcess:
     env = {**os.environ, "PROJECT_ROOT": str(tmp_path), "PYVISTA_OFF_SCREEN": "true"}
     env.pop("QUARTO_PROJECT_DIR", None)
     return subprocess.run(
-        [sys.executable, str(_PROJECT_ROOT / "scripts" / "render_case_preview.py"), "--fig-id", "fig-case", *extra],
+        [sys.executable, "-m", "fourdpapers.figures.preview", "--fig-id", "fig-case", *extra],
         capture_output=True, text=True, env=env, timeout=300, cwd=str(tmp_path),
     )
 

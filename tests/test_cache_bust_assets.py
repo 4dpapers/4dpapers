@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from fourdpaper import cache_bust_assets
+from fourdpapers.figures import cache_bust as cache_bust_assets
 
 _REPO = Path(__file__).resolve().parents[1]
 

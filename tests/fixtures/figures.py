@@ -121,7 +121,7 @@ def step_of(values: np.ndarray, sim, field_name: str) -> int:
     """Which timestep of `sim` these values of `field_name` are. Fails unless exactly one matches."""
     matches = []
     for step in range(sim.n_steps):
-        mesh = sim.get_mesh(step)
+        mesh = sim.mesh(step)
         for data in (mesh.point_data, mesh.cell_data):
             if field_name not in data:
                 continue

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from fourdpaper.lib.parser import (
+from fourdpapers.figures.parser import (
     ImageSpec, MultiImageSource, SubFigureSpec, iter_shortcodes, parse_document,
 )
 

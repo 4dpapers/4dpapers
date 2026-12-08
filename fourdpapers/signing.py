@@ -270,3 +270,26 @@ def verify_signed_html_file(
         public_key_path=public_key_path,
         require_signature=require_signature,
     )
+
+
+def main() -> int:
+    """Sign every HTML file in the project's output directory (the Quarto
+    post-render hook). Does nothing unless a signing key is configured."""
+    import sys
+
+    from fourdpapers.project import current_project
+
+    output_dir = current_project().output_dir
+    if not output_dir.exists():
+        print(f"No output directory at {output_dir} — skipping HTML signing.", file=sys.stderr)
+        return 0
+
+    signed = 0
+    for html_path in sorted(output_dir.rglob("*.html")):
+        if sign_html_file_if_configured(html_path):
+            signed += 1
+            print(f"Signed rendered HTML: {html_path}", file=sys.stderr)
+
+    if signed == 0:
+        print("Rendered HTML signing disabled or no HTML outputs found.", file=sys.stderr)
+    return 0
