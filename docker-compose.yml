@@ -1,31 +1,35 @@
-# ─────────────────────────────────────────────────────────────────────────────
 # Usage (new workspace):    docker compose up
 # Usage (existing paper):   FOURD_WORKSPACE=/path/to/paper docker compose up
-# Usage (prebuilt image):   IMAGE=ghcr.io/yourname/4dpapers:latest docker compose up
+# Usage (prebuilt image):   IMAGE=ghcr.io/4dpapers/4dpapers:<version> docker compose up
 # Usage (prod env file):    docker compose --env-file .env.production -f docker-compose.yml -f docker-compose.prod.yml up -d
-# ─────────────────────────────────────────────────────────────────────────────
 services:
   4dpapers:
-    # Set IMAGE in your shell / .env to pull a prebuilt image from GHCR:
-    #   IMAGE=ghcr.io/<your-github-username>/4dpapers:latest
     # Leave IMAGE unset to build locally from source.
     image: ${IMAGE:-4dpapers-local}
     build:
       context: .
       dockerfile: Dockerfile
     ports:
-      - "${FOURD_APP_PUBLISH:-5006:5006}"  # Dashboard UI
+      # Published on loopback only: without FOURD_API_KEY anyone who can reach
+      # this port can read and write the workspace and run code through it.
+      # To serve other machines, set FOURD_API_KEY and then
+      # FOURD_APP_PUBLISH=0.0.0.0:5006:5006 (or put a TLS proxy in front, see
+      # docker-compose.prod.yml).
+      - "${FOURD_APP_PUBLISH:-127.0.0.1:5006:5006}"
     volumes:
       - ${FOURD_WORKSPACE:-./workspace}:/workspace  # Host paper workspace
       # Mount your data directory so shortcuts can resolve to it inside the container.
       # Example: - /path/to/your/data:/data
       # Optional: mount signing keys read-only and set FOURD_SIGNING_* env vars.
-      # Example host dir: /absolute/host/path/4dpapers-keys
       - ${FOURD_SIGNING_KEYS_HOST_DIR:-/private/tmp/4dpapers-no-signing}:/run/secrets/4dpapers:ro
     environment:
       - PORT=5006
       - PYTHONUNBUFFERED=1
       - PROJECT_ROOT=/workspace
+      # The server cannot see from inside the container how its port is
+      # published, so it is told: it starts without a key only when the
+      # publish address is loopback.
+      - FOURD_PUBLISH=${FOURD_APP_PUBLISH:-127.0.0.1:5006:5006}
       - FOURD_SIGNING_PRIVATE_KEY_PATH=${FOURD_SIGNING_PRIVATE_KEY_PATH:-}
       - FOURD_SIGNING_PUBLIC_KEY_PATH=${FOURD_SIGNING_PUBLIC_KEY_PATH:-}
       - FOURD_SIGNING_KEY_ID=${FOURD_SIGNING_KEY_ID:-default}
@@ -34,7 +38,7 @@ services:
     env_file:
       - ${FOURD_ENV_FILE:-.env}
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:5006/api/health"]
+      test: ["CMD-SHELL", "curl -fsS http://localhost:$${PORT:-5006}/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3

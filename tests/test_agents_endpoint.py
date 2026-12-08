@@ -1,64 +1,49 @@
-"""Tests for optional agent persona exposure."""
+"""GET /api/agents and the persona file."""
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
-import tornado.web
-from tornado.testing import AsyncHTTPTestCase
+import pytest
 
-import dashboard.ai_plugin as ai_plugin
-import dashboard.auth as auth
+from dashboard.ai_plugin import load_personas
+from dashboard.settings import Settings
+from tests.test_server_support import ServerTestCase
 
 
-class AgentsEndpointTest(AsyncHTTPTestCase):
-    def get_app(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
-        self.old_api_key = auth._API_KEY
-        self.old_expose_agents = ai_plugin._EXPOSE_AGENTS
-        self.old_agents_yaml = ai_plugin._AGENTS_YAML
-
-        auth._API_KEY = "test-key"
-        ai_plugin._AGENTS_YAML = self.root / "agents.yaml"
-        ai_plugin._AGENTS_YAML.write_text(
-            """
-agents:
-  - id: paper_writer
-    name: Paper Writer
-    description: Helps authors write scientific papers
-    system_prompt: hidden prompt
-""".strip(),
-            encoding="utf-8",
-        )
-
-        return tornado.web.Application([(r"/api/agents", ai_plugin.AgentsHandler)])
-
-    def tearDown(self):
-        auth._API_KEY = self.old_api_key
-        ai_plugin._EXPOSE_AGENTS = self.old_expose_agents
-        ai_plugin._AGENTS_YAML = self.old_agents_yaml
-        self.tmp.cleanup()
-        super().tearDown()
-
-    def _get(self):
-        return self.fetch(
-            "/api/agents",
-            headers={"X-API-Key": "test-key"},
-            raise_error=False,
-        )
-
-    def test_agents_endpoint_disabled_returns_404(self):
-        ai_plugin._EXPOSE_AGENTS = False
-        response = self._get()
+class AgentsHiddenTest(ServerTestCase):
+    def test_agents_are_hidden_by_default(self):
+        response = self.get("/api/agents")
         assert response.code == 404
-        assert b"disabled" in response.body
+        assert self.data(response) == {"error": "Agent metadata is disabled"}
 
-    def test_agents_endpoint_enabled_strips_system_prompt(self):
-        ai_plugin._EXPOSE_AGENTS = True
-        response = self._get()
-        assert response.code == 200
-        assert b"paper_writer" in response.body
-        assert b"Paper Writer" in response.body
-        assert b"system_prompt" not in response.body
-        assert b"hidden prompt" not in response.body
+
+class AgentsExposedTest(ServerTestCase):
+    def settings_kwargs(self):
+        return {"expose_agents": True}
+
+    def test_agents_lists_the_shipped_personas_without_prompts(self):
+        agents = self.data(self.get("/api/agents"))["agents"]
+        assert [agent["id"] for agent in agents][:4] == [
+            "default", "data_architect", "visualization_engineer", "technical_writer",
+        ]
+        assert len(agents) == 8
+        for agent in agents:
+            assert set(agent) == {"id", "name", "description"}
+            assert agent["name"] and agent["description"]
+
+
+def test_the_persona_file_ships_inside_the_dashboard_package():
+    """The Docker image copies ``dashboard/``; a file elsewhere would be left behind."""
+    path = Settings.__dataclass_fields__["agents_file"].default
+    assert path.parent.name == "dashboard" and path.is_file()
+
+
+def test_missing_or_malformed_persona_file_fails_loudly(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        load_personas(tmp_path / "agents.yaml")
+    for content in ("agents: []\n", "- just a list\n", "agents:\n  - name: no id\n",
+                    "agents:\n  - id: other\n    system_prompt: x\n"):
+        bad = Path(tmp_path / "bad.yaml")
+        bad.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_personas(bad)

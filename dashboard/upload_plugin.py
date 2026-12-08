@@ -1,43 +1,43 @@
-"""Stage uploaded files and return default shortcodes."""
+"""Uploads: stream files into a staging directory, then install them under ``data/``.
+
+``POST /upload/file`` is called once per file with the same ``X-Upload-Id``;
+``POST /upload/finish`` installs what was staged. Existing data under
+``data/`` is never overwritten or deleted unless the finish request says
+``"replace": true``.
+"""
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.parse
 from pathlib import Path
 
 import tornado.web
 
-from dashboard.auth import SecureMixin
-from dashboard.render_lock import _render_lock
+from dashboard.http import ApiError, ApiHandler
+from dashboard.settings import APP_ROOT
+from fourdpapers import workspace
 
-_PROJECT_ROOT = Path(os.getenv("PROJECT_ROOT", str(Path(__file__).parent.parent)))
-_UPLOAD_ROOT = _PROJECT_ROOT / "state" / "upload_tmp"
+_PREVIEW_SCRIPT = APP_ROOT / "scripts" / "render_case_preview.py"
 
-# Standalone render script invoked as a subprocess on figure upload.
-_PREVIEW_SCRIPT = Path(__file__).parent.parent / "scripts" / "render_case_preview.py"
-
-# Budget for one preview render (HTML + PNG) of an uploaded case. A real
-# 158-timestep cardiac case measured ~90s on an M-series laptop, so 120s was
-# too tight.
+# One preview render (HTML + PNG) of a 158-timestep cardiac case took ~90 s on
+# an M-series laptop.
 _PREVIEW_TIMEOUT_S = 300
 
-# Budget for acquiring the shared render lock: an in-flight Quarto compile can
-# hold it for up to 1800s, and the upload request must not hang behind it.
-_LOCK_ACQUIRE_TIMEOUT_S = 15
+# How long a rejected upload is still read (and discarded) so that the client
+# finishes sending and can see the error.
+_REJECTED_DRAIN_S = 30.0
+_NO_TORNADO_CAP = 1 << 62
 
-# upload_id must be a safe alphanumeric token (prevents staging-dir injection).
 _SAFE_UPLOAD_ID = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
 
-# Maximum bytes allowed for a single uploaded file (5 GB).
-_MAX_UPLOAD_BYTES = 5 * 1024 * 1024 * 1024
-
-# Permitted extensions for uploaded simulation data files.
 _ALLOWED_UPLOAD_EXTENSIONS = frozenset({
     ".foam", ".openfoam",
     ".vtu", ".vtp", ".vtk", ".pvd",
@@ -48,7 +48,7 @@ _ALLOWED_UPLOAD_EXTENSIONS = frozenset({
     ".xdmf", ".xmf", ".h5", ".hdf5",
     ".json",    # vtk.series + Plotly JSON
     ".series",
-    ".bib", ".qmd", ".md", ".csv", ".txt",  # generic file-mode uploads
+    ".bib", ".qmd", ".md", ".csv", ".txt",
 })
 
 _OPENFOAM_ONLY_FIGURE_ERROR = (
@@ -59,6 +59,38 @@ _RAW_H5_UPLOAD_ERROR = (
     "Generic .h5 uploads are not supported. Use .hdf5 for generic HDF5 data, "
     "or upload .h5 only as a companion file alongside an .xdmf or .xmf dataset."
 )
+
+
+class DataConflict(Exception):
+    """Installing an upload would overwrite existing entries under ``data/``."""
+
+    def __init__(self, names: list[str]) -> None:
+        super().__init__(f"already exists under data/: {', '.join(names)}")
+        self.names = names
+
+
+def upload_root(project) -> Path:
+    return project.state_dir / "upload_tmp"
+
+
+def sweep_stale_uploads(root: Path, max_age_s: float, now: float | None = None) -> list[str]:
+    """Delete staging directories nobody finished. Returns the ids removed."""
+    now = time.time() if now is None else now
+    removed = []
+    if not root.is_dir():
+        return removed
+    for entry in root.iterdir():
+        try:
+            newest = max(
+                (item.stat().st_mtime for item in entry.rglob("*")),
+                default=entry.stat().st_mtime,
+            )
+        except OSError:
+            continue
+        if now - newest > max_age_s:
+            shutil.rmtree(entry, ignore_errors=True)
+            removed.append(entry.name)
+    return removed
 
 
 def generate_shortcode(
@@ -88,37 +120,36 @@ def _slugify_fig_id(case_name: str) -> str:
     return f"fig-{slug}" if slug else "fig-case"
 
 
-def _preview_python() -> str:
-    """Interpreter for the preview subprocess.
-
-    Prefers the project venv (mirroring the re-exec in 4dpaper.py) so preview
-    and Quarto compile render with the same library versions.
-    """
-    venv_python = _PROJECT_ROOT / ".venv" / "bin" / "python"
-    return str(venv_python) if venv_python.exists() else sys.executable
-
-
 def _run_preview_subprocess(
     case_path: Path,
     fig_id: str,
     decimate: str,
     *,
     html_only: bool = False,
+    project_root: Path | None = None,
 ) -> subprocess.CompletedProcess:
-    """Render the HTML + PNG preview for one case in a subprocess."""
+    """Render the HTML + PNG preview for one case in a subprocess.
+
+    ``project_root`` tells the script which workspace receives the figure.
+    """
     command = [
-        _preview_python(), str(_PREVIEW_SCRIPT),
+        sys.executable, str(_PREVIEW_SCRIPT),
         "--case", str(case_path),
         "--fig-id", fig_id,
         "--decimate", decimate,
     ]
     if html_only:
         command.append("--html-only")
+    env = None
+    if project_root is not None:
+        env = {**os.environ, "PROJECT_ROOT": str(project_root)}
+        env.pop("QUARTO_PROJECT_DIR", None)
     return subprocess.run(
         command,
         capture_output=True,
         text=True,
         timeout=_PREVIEW_TIMEOUT_S,
+        env=env,
     )
 
 
@@ -135,38 +166,18 @@ def _parse_preview_stdout(stdout: str) -> dict | None:
     return None
 
 
-def create_case_symlink(
-    foam_path: Path,
-    dest_data_dir: Path,
-    log_lines: list[str]
-) -> Path:
-    """Symlink a case directory into `data/` and fall back to copy on failure."""
-    case_root = foam_path.parent
-    case_name = case_root.name
-    dest_case = dest_data_dir / case_name
-    upload_root_resolved = _UPLOAD_ROOT.resolve()
-    case_root_resolved = case_root.resolve()
-
-    if dest_case.exists() or dest_case.is_symlink():
-        if dest_case.is_symlink():
-            dest_case.unlink()
+def install_case(foam_path: Path, data_dir: Path, log_lines: list[str], *, replace: bool = False) -> Path:
+    """Copy a staged OpenFOAM case into ``data/<case>`` and return its ``.foam``."""
+    destination = data_dir / foam_path.parent.name
+    if destination.exists() or destination.is_symlink():
+        if not replace:
+            raise DataConflict([destination.name])
+        if destination.is_symlink() or destination.is_file():
+            destination.unlink()
         else:
-            shutil.rmtree(dest_case)
-
-    # Cases staged under upload_tmp cannot be symlinked directly because the
-    # staging directory is deleted after /upload/finish completes.
-    if upload_root_resolved == case_root_resolved or upload_root_resolved in case_root_resolved.parents:
-        log_lines.append("  Staged upload detected; copying case data into data/")
-        return copy_case_data(foam_path, dest_data_dir, log_lines)
-
-    try:
-        dest_case.parent.mkdir(parents=True, exist_ok=True)
-        dest_case.symlink_to(case_root)
-        log_lines.append(f"  Symlinked {case_root.name} → data/{case_name}")
-        return dest_case / foam_path.name
-    except (OSError, NotImplementedError) as e:
-        log_lines.append(f"  Symlink failed ({e}), falling back to copy")
-        return copy_case_data(foam_path, dest_data_dir, log_lines)
+            shutil.rmtree(destination)
+        log_lines.append(f"  Replaced existing data/{destination.name}")
+    return copy_case_data(foam_path, data_dir, log_lines)
 
 
 def copy_case_data(foam_path: Path, dest_data_dir: Path, log_lines: list[str]) -> Path:
@@ -182,337 +193,310 @@ def copy_case_data(foam_path: Path, dest_data_dir: Path, log_lines: list[str]) -
 
     serial_mesh = case_root / "constant" / "polyMesh"
     if serial_mesh.exists():
-        dst = dest_case / "constant" / "polyMesh"
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(serial_mesh, dst)
+        shutil.copytree(serial_mesh, dest_case / "constant" / "polyMesh", dirs_exist_ok=True)
         log_lines.append("  Copied constant/polyMesh/")
 
     # The VTK OpenFOAM reader expects system/controlDict to be present.
     system_dir = case_root / "system"
     if system_dir.exists():
-        dst = dest_case / "system"
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(system_dir, dst)
+        shutil.copytree(system_dir, dest_case / "system", dirs_exist_ok=True)
         log_lines.append("  Copied system/")
 
     # Serial (reconstructed) cases keep results in numeric time dirs at the
     # case root — without them the case loads with zero time steps.
     for item in case_root.iterdir():
-        if not item.is_dir():
-            continue
-        try:
-            float(item.name)
-        except ValueError:
-            continue
-        dst = dest_case / item.name
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(item, dst)
-        log_lines.append(f"  Copied {item.name}/")
+        if item.is_dir() and _is_time_directory(item.name):
+            shutil.copytree(item, dest_case / item.name, dirs_exist_ok=True)
+            log_lines.append(f"  Copied {item.name}/")
 
     for proc_dir in sorted(case_root.glob("processor*")):
         if not proc_dir.is_dir():
             continue
         dest_proc = dest_case / proc_dir.name
         dest_proc.mkdir(exist_ok=True)
-
         proc_mesh = proc_dir / "constant" / "polyMesh"
         if proc_mesh.exists():
-            dst = dest_proc / "constant" / "polyMesh"
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.copytree(proc_mesh, dst)
-
+            shutil.copytree(proc_mesh, dest_proc / "constant" / "polyMesh", dirs_exist_ok=True)
         for item in proc_dir.iterdir():
-            if not item.is_dir():
-                continue
-            try:
-                float(item.name)
-            except ValueError:
-                continue
-            dst = dest_proc / item.name
-            if dst.exists():
-                shutil.rmtree(dst)
-            shutil.copytree(item, dst)
-
+            if item.is_dir() and _is_time_directory(item.name):
+                shutil.copytree(item, dest_proc / item.name, dirs_exist_ok=True)
         log_lines.append(f"  Copied {proc_dir.name}/")
 
     return dest_foam
 
 
+def _is_time_directory(name: str) -> bool:
+    try:
+        float(name)
+    except ValueError:
+        return False
+    return True
+
+
+def install_files(staged: list[Path], project_root: Path, *, replace: bool = False) -> list[str]:
+    """Copy staged files into ``data/`` by base name. Returns project-relative paths."""
+    data_dir = project_root / "data"
+    names = [path.name for path in staged]
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if duplicates:
+        raise ValueError(f"upload contains several files named: {', '.join(duplicates)}")
+    for name in names:
+        if not workspace.check_read(project_root, data_dir / name):
+            raise ValueError(f"file name not permitted: {name}")
+    conflicts = sorted(name for name in names if (data_dir / name).exists())
+    if conflicts and not replace:
+        raise DataConflict(conflicts)
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    installed = []
+    for source in staged:
+        destination = data_dir / source.name
+        if destination.is_dir() and not destination.is_symlink():
+            raise DataConflict([source.name])
+        # Copy, never link: the staging directory is deleted afterwards.
+        shutil.copy2(source, destination)
+        installed.append(destination.relative_to(project_root).as_posix())
+    return installed
+
+
 def _safe_rel_path(rel_path: str) -> Path | None:
     """Return a safe relative path or `None`."""
-    try:
-        p = Path(rel_path)
-    except Exception:
+    if not rel_path or "\x00" in rel_path or "\\" in rel_path:
         return None
-
-    if p.is_absolute():
+    path = Path(rel_path)
+    if path.is_absolute():
         return None
-
-    parts = list(p.parts)
-    if any(part in ("..", "") for part in parts):
+    parts = path.parts
+    if not parts or any(part in ("..", "") for part in parts):
         return None
-
-    if parts and len(parts[0]) == 2 and parts[0][1] == ":":
+    if len(parts[0]) == 2 and parts[0][1] == ":":
         return None
-
     return Path(*parts)
 
 
 @tornado.web.stream_request_body
-class UploadFileHandler(SecureMixin, tornado.web.RequestHandler):
+class UploadFileHandler(ApiHandler):
+    """POST /upload/file: the request body is the file; ``X-Upload-Id`` names
+    the staging directory and ``X-Rel-Path`` (URL-encoded) the path inside it."""
 
-    def set_default_headers(self) -> None:
-        self.apply_cors_headers(methods="POST, OPTIONS")
-        self.set_header("Content-Type", "application/json")
-
-    def options(self) -> None:
-        self.finish()
+    body_types = None  # the body is the file itself, of any media type
 
     def prepare(self) -> None:
-        # Auth check first
-        if not self.check_auth():
+        self._file = None
+        self._destination: Path | None = None
+        self._complete = False
+        self._received = 0
+        self._rejection: ApiError | None = None
+        self._drain_until = 0.0
+        super().prepare()
+        if self.request.method != "POST":
             return
 
         upload_id = self.request.headers.get("X-Upload-Id", "")
-        rel_path_encoded = self.request.headers.get("X-Rel-Path", "")
-
-        if not upload_id or not rel_path_encoded:
-            self.set_status(400)
-            self.finish({"status": "error", "detail": "missing X-Upload-Id or X-Rel-Path header"})
-            return
-
-        # Validate upload_id: must be a safe alphanumeric token
+        rel_path = urllib.parse.unquote(self.request.headers.get("X-Rel-Path", ""))
+        if not upload_id or not rel_path:
+            raise ApiError(400, "missing X-Upload-Id or X-Rel-Path header")
         if not _SAFE_UPLOAD_ID.fullmatch(upload_id):
-            self.set_status(400)
-            self.finish({"status": "error", "detail": "invalid upload_id format"})
-            return
-
-        rel_path = urllib.parse.unquote(rel_path_encoded)
+            raise ApiError(400, "invalid upload_id format")
         safe_rel = _safe_rel_path(rel_path)
         if safe_rel is None:
-            self.set_status(400)
-            self.finish({"status": "error", "detail": "invalid rel_path"})
+            raise ApiError(400, "invalid rel_path")
+        extension = safe_rel.suffix.lower()
+        if extension and extension not in _ALLOWED_UPLOAD_EXTENSIONS:
+            raise ApiError(400, f"file type '{extension}' is not permitted")
+
+        # Tornado caps bodies at 100 MB and answers an oversized one by cutting
+        # the connection. This route enforces its own limit in data_received.
+        self.request.connection.set_max_body_size(_NO_TORNADO_CAP)
+        declared = self.request.headers.get("Content-Length", "")
+        if declared.isdigit() and int(declared) > self.cfg.max_upload_bytes:
+            self._reject()
             return
 
-        # Extension allowlist for uploaded files
-        ext = safe_rel.suffix.lower()
-        if ext and ext not in _ALLOWED_UPLOAD_EXTENSIONS:
-            self.set_status(400)
-            self.finish({"status": "error", "detail": f"file type '{ext}' is not permitted"})
-            return
+        staging_dir = upload_root(self.cfg.project) / upload_id
+        destination = (staging_dir / safe_rel).resolve()
+        if not destination.is_relative_to(staging_dir.resolve()):
+            raise ApiError(400, "path traversal detected")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        self._destination = destination
+        self._file = open(destination, "wb")
 
-        staging_dir = _UPLOAD_ROOT / upload_id  # upload_id is now validated safe
-        self.dest_path = (staging_dir / safe_rel).resolve()
-        staging_res = staging_dir.resolve()
-
-        if staging_res != self.dest_path and staging_res not in self.dest_path.parents:
-            self.set_status(400)
-            self.finish({"status": "error", "detail": "path traversal detected"})
-            return
-
-        self.dest_path.parent.mkdir(parents=True, exist_ok=True)
-        self._bytes_written: int = 0
-        self.file_handle = open(self.dest_path, "wb")
+    def _reject(self) -> None:
+        limit_mb = self.cfg.max_upload_bytes // (1024 * 1024)
+        self._rejection = ApiError(413, f"upload exceeds {limit_mb} MB limit")
+        self._drain_until = time.monotonic() + _REJECTED_DRAIN_S
+        self._discard_partial()
 
     def data_received(self, chunk: bytes) -> None:
-        if hasattr(self, "file_handle") and not self.file_handle.closed:
-            self._bytes_written = getattr(self, "_bytes_written", 0) + len(chunk)
-            if self._bytes_written > _MAX_UPLOAD_BYTES:
-                self.file_handle.close()
-                try:
-                    self.dest_path.unlink(missing_ok=True)
-                except Exception:
-                    pass
-                self.set_status(413)
-                self.finish({"status": "error", "detail": "upload exceeds 5 GB limit"})
+        if self._rejection is None and self._file is not None:
+            self._received += len(chunk)
+            if self._received <= self.cfg.max_upload_bytes:
+                self._file.write(chunk)
                 return
-            self.file_handle.write(chunk)
+            self._reject()
+        # A client still sending cannot read a response, so a rejected body is
+        # read and thrown away, for a bounded time, before the 413 is sent.
+        if self._rejection is not None and time.monotonic() > self._drain_until and not self._finished:
+            self.send_error(413, exc_info=(ApiError, self._rejection, None))
 
     def post(self) -> None:
-        if hasattr(self, "file_handle") and not self.file_handle.closed:
-            self.file_handle.close()
-        self.write({"status": "ok"})
+        if self._rejection is not None:
+            raise self._rejection
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        self._complete = True
+        self.write({"status": "ok", "bytes": self._received})
+
+    def on_finish(self) -> None:
+        self._discard_partial()
+
+    def on_connection_close(self) -> None:
+        self._discard_partial()
+
+    def _discard_partial(self) -> None:
+        """Remove a file whose upload did not complete, and directories that
+        existed only to hold it."""
+        if self._complete or self._destination is None:
+            return
+        if self._file is not None:
+            self._file.close()
+            self._file = None
+        destination, self._destination = self._destination, None
+        destination.unlink(missing_ok=True)
+        staging_root = upload_root(self.cfg.project)
+        for parent in destination.parents:
+            if parent == staging_root or staging_root not in parent.parents:
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
 
 
-class UploadFinishHandler(SecureMixin, tornado.web.RequestHandler):
-
-    def set_default_headers(self) -> None:
-        self.apply_cors_headers(methods="POST, OPTIONS")
-        self.set_header("Content-Type", "application/json")
-
-    def options(self) -> None:
-        self.finish()
+class UploadFinishHandler(ApiHandler):
+    """POST /upload/finish ``{"upload_id", "mode": "figure"|"file", "replace"?}``."""
 
     async def post(self) -> None:
-        if not self.check_auth():
-            return
-        try:
-            body = json.loads(self.request.body or b"{}")
-        except json.JSONDecodeError:
-            self.set_status(400)
-            self.write({"status": "error", "detail": "invalid JSON"})
-            return
-
-        upload_id = body.get("upload_id", "")
+        body = self.json_body()
+        upload_id = body.get("upload_id")
         mode = body.get("mode", "figure")
+        replace = body.get("replace", False)
+        if not isinstance(upload_id, str) or not upload_id:
+            raise ApiError(400, "missing upload_id")
+        if not _SAFE_UPLOAD_ID.fullmatch(upload_id):
+            raise ApiError(400, "invalid upload_id format")
+        if mode not in ("figure", "file"):
+            raise ApiError(400, "mode must be 'figure' or 'file'")
+        if not isinstance(replace, bool):
+            raise ApiError(400, "replace must be true or false")
 
-        if not upload_id:
-            self.set_status(400)
-            self.write({"status": "error", "detail": "missing upload_id"})
-            return
+        root = upload_root(self.cfg.project)
+        sweep_stale_uploads(root, self.cfg.upload_staging_max_age_s)
+        staging_dir = root / upload_id
+        if not staging_dir.is_dir():
+            raise ApiError(404, "upload not found")
 
-        # Validate upload_id before using it in a path
-        if not _SAFE_UPLOAD_ID.fullmatch(str(upload_id)):
-            self.set_status(400)
-            self.write({"status": "error", "detail": "invalid upload_id format"})
-            return
-
-        staging_dir = _UPLOAD_ROOT / str(upload_id)
-        if not staging_dir.exists():
-            self.set_status(404)
-            self.write({"status": "error", "detail": "upload not found"})
-            return
-
+        keep_staging = False
         try:
             if mode == "figure":
-                foam_files = sorted(staging_dir.rglob("*.foam"))
-                if not foam_files:
-                    self.set_status(400)
-                    self.write({"status": "error", "detail": _OPENFOAM_ONLY_FIGURE_ERROR})
-                    return
-
-                foam_path = foam_files[0]
-
-                log_lines: list[str] = []
-                dest_foam = create_case_symlink(
-                    foam_path=foam_path,
-                    dest_data_dir=_PROJECT_ROOT / "data",
-                    log_lines=log_lines,
-                )
-
-                src = dest_foam.relative_to(_PROJECT_ROOT).as_posix()
-                fig_id = _slugify_fig_id(foam_path.parent.name)
-
-                try:
-                    await asyncio.wait_for(
-                        _render_lock.acquire(), timeout=_LOCK_ACQUIRE_TIMEOUT_S
-                    )
-                except asyncio.TimeoutError:
-                    self.set_status(503)
-                    self.write({
-                        "status": "error",
-                        "detail": "A compile is currently running — try again shortly.",
-                        "log": log_lines[-20:],
-                    })
-                    return
-                try:
-                    loop = asyncio.get_running_loop()
-                    proc = await loop.run_in_executor(
-                        None, _run_preview_subprocess, dest_foam, fig_id, "auto"
-                    )
-                except subprocess.TimeoutExpired:
-                    self.set_status(500)
-                    self.write({
-                        "status": "error",
-                        "detail": "Figure preview render timed out.",
-                        "log": log_lines[-20:],
-                    })
-                    return
-                finally:
-                    _render_lock.release()
-
-                if proc.returncode != 0:
-                    detail = (proc.stderr or "").strip()[-2000:] or "preview render failed"
-                    self.set_status(500)
-                    self.write({
-                        "status": "error",
-                        "detail": f"Figure preview render failed: {detail}",
-                        "log": log_lines[-20:],
-                    })
-                    return
-
-                result = _parse_preview_stdout(proc.stdout)
-                if result is None or result.get("status") != "ok":
-                    self.set_status(500)
-                    self.write({
-                        "status": "error",
-                        "detail": "Figure preview render returned an invalid status.",
-                        "log": log_lines[-20:],
-                    })
-                    return
-
-                field = result.get("field") or ""
-                fields = [f for f in (result.get("fields") or []) if isinstance(f, str)]
-                log_lines.append(f"  Rendered preview figure '{fig_id}' (field: {field or 'none'})")
-
-                shortcode = generate_shortcode(
-                    src=src,
-                    field=field,
-                    fig_id=fig_id,
-                    time="mid",
-                    caption="",
-                    fields=fields,
-                )
-
-                self.write(
-                    {
-                        "status": "ok",
-                        "shortcode": shortcode,
-                        "src": src,
-                        "fig_id": fig_id,
-                        "log": log_lines[-20:],
-                    }
-                )
-
+                payload = await self._finish_figure(staging_dir, replace)
             else:
-                all_files = sorted(staging_dir.rglob("*"))
-                file_list = [f for f in all_files if f.is_file()]
-
-                if not file_list:
-                    self.set_status(400)
-                    self.write({"status": "error", "detail": "No files found"})
-                    return
-
-                lower_suffixes = {f.suffix.lower() for f in file_list}
-                if ".h5" in lower_suffixes and not ({".xdmf", ".xmf"} & lower_suffixes):
-                    self.set_status(400)
-                    self.write({"status": "error", "detail": _RAW_H5_UPLOAD_ERROR})
-                    return
-
-                copied_paths = []
-                for src_file in file_list:
-                    rel_name = src_file.name
-                    dest_file = _PROJECT_ROOT / "data" / rel_name
-
-                    dest_file.parent.mkdir(parents=True, exist_ok=True)
-
-                    if dest_file.exists():
-                        dest_file.unlink()
-
-                    # Copy, never symlink: src_file lives under the staging dir
-                    # that the finally block deletes, so a symlink would dangle.
-                    shutil.copy2(src_file, dest_file)
-
-                    copied_paths.append(str(dest_file.relative_to(_PROJECT_ROOT)))
-
-                first_file = copied_paths[0]
-                shortcode = f"{{{{< include {first_file} >}}}}"
-
-                self.write({
-                    "status": "ok",
-                    "shortcode": shortcode,
-                    "files": copied_paths,
-                })
-
+                payload = self._finish_files(staging_dir, replace)
+        except DataConflict as exc:
+            # Nothing was changed; the client can confirm and retry with replace.
+            keep_staging = True
+            raise ApiError(
+                409,
+                f"{exc}. Resend with \"replace\": true to overwrite.",
+                conflicts=exc.names,
+            ) from exc
+        except _RenderBusy as exc:
+            keep_staging = True
+            raise ApiError(503, "A compile is currently running; try again shortly.") from exc
         finally:
-            try:
+            if not keep_staging:
                 shutil.rmtree(staging_dir, ignore_errors=True)
-            except Exception:
-                pass
+        self.write(payload)
+
+    def _finish_files(self, staging_dir: Path, replace: bool) -> dict:
+        staged = sorted(path for path in staging_dir.rglob("*") if path.is_file())
+        if not staged:
+            raise ApiError(400, "No files found")
+        suffixes = {path.suffix.lower() for path in staged}
+        if ".h5" in suffixes and not ({".xdmf", ".xmf"} & suffixes):
+            raise ApiError(400, _RAW_H5_UPLOAD_ERROR)
+        try:
+            installed = install_files(staged, self.cfg.project.root, replace=replace)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from exc
+        return {
+            "status": "ok",
+            "shortcode": f"{{{{< include {installed[0]} >}}}}",
+            "files": installed,
+        }
+
+    async def _finish_figure(self, staging_dir: Path, replace: bool) -> dict:
+        foam_files = sorted(staging_dir.rglob("*.foam"))
+        if not foam_files:
+            raise ApiError(400, _OPENFOAM_ONLY_FIGURE_ERROR)
+        staged_foam = foam_files[0]
+        project_root = self.cfg.project.root
+        fig_id = _slugify_fig_id(staged_foam.parent.name)
+        log_lines: list[str] = []
+
+        lock: asyncio.Lock = self.services.builds.lock
+        try:
+            await asyncio.wait_for(lock.acquire(), timeout=self.cfg.render_lock_wait_s)
+        except asyncio.TimeoutError as exc:
+            raise _RenderBusy() from exc
+        try:
+            case_dir = project_root / "data" / staged_foam.parent.name
+            existed = case_dir.exists()
+            foam = install_case(staged_foam, project_root / "data", log_lines, replace=replace)
+            try:
+                result = await self._render_preview(foam, fig_id, log_lines)
+            except ApiError:
+                # A case this request created must not block the retry with a conflict.
+                if not existed:
+                    shutil.rmtree(case_dir, ignore_errors=True)
+                raise
+        finally:
+            lock.release()
+
+        field = result.get("field") or ""
+        fields = [name for name in (result.get("fields") or []) if isinstance(name, str)]
+        log_lines.append(f"  Rendered preview figure '{fig_id}' (field: {field or 'none'})")
+        src = foam.relative_to(project_root).as_posix()
+        return {
+            "status": "ok",
+            "shortcode": generate_shortcode(
+                src=src, field=field, fig_id=fig_id, time="mid", caption="", fields=fields
+            ),
+            "src": src,
+            "fig_id": fig_id,
+            "log": log_lines[-20:],
+        }
+
+    async def _render_preview(self, foam: Path, fig_id: str, log_lines: list[str]) -> dict:
+        render = functools.partial(
+            self.services.render_preview, foam, fig_id, "auto", project_root=self.cfg.project.root
+        )
+        try:
+            process = await asyncio.get_running_loop().run_in_executor(None, render)
+        except subprocess.TimeoutExpired as exc:
+            raise ApiError(500, "Figure preview render timed out.", log=log_lines[-20:]) from exc
+        if process.returncode != 0:
+            detail = (process.stderr or "").strip()[-2000:] or "preview render failed"
+            raise ApiError(500, f"Figure preview render failed: {detail}", log=log_lines[-20:])
+        result = _parse_preview_stdout(process.stdout)
+        if result is None or result.get("status") != "ok":
+            raise ApiError(500, "Figure preview render returned an invalid status.", log=log_lines[-20:])
+        return result
+
+
+class _RenderBusy(Exception):
+    pass
 
 
 ROUTES = [

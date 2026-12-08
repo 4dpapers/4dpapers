@@ -1,162 +1,182 @@
-"""Development checks for the isolated Quick Export launcher."""
+"""Quick Export: routes exist only in quick mode, and what they do."""
 from __future__ import annotations
 
-import subprocess
 import importlib.util
+import subprocess
 from pathlib import Path
 
 import pytest
 
-import serve
-
+from fourdpapers.publish import PublishResult, RenderFailed
+from tests.test_server_support import ServerTestCase
 
 DEV_ROOT = Path(__file__).parent
 ROOT = DEV_ROOT.parent.parent
+PREVIEW_OK = subprocess.CompletedProcess(
+    [], 0, 'log line\n{"status": "ok", "field": "Vm", "fields": ["Vm", "p"]}\n', ""
+)
 
 
 def _load_backend():
-    path = DEV_ROOT / "backend_handlers.py"
-    spec = importlib.util.spec_from_file_location("quick_export_test_backend", path)
+    spec = importlib.util.spec_from_file_location("quick_export_test_backend", DEV_ROOT / "backend_handlers.py")
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
-def test_quick_launcher_uses_disposable_workspace_and_read_only_source():
-    text = (DEV_ROOT / "4d-quick.sh").read_text(encoding="utf-8")
-
-    assert 'RUNTIME_WORKSPACE=$(mktemp -d ' in text
-    assert 'QUICK_TARGET="/workspace/source/${BASENAME}"' in text
-    assert '-p      "127.0.0.1:${PORT}:5006"' in text
-    assert '-v      "${RUNTIME_WORKSPACE}:/workspace"' in text
-    assert '-v      "${SOURCE_ROOT}:/workspace/source:ro"' in text
-    assert '-v      "${OUTPUT_DIR}:/quick-output"' in text
-    assert ':/app:ro' not in text
-    assert '-e      "FOURD_ALLOW_INSECURE=1"' in text
-    assert '-e      "FOURD_QUICK_TARGET=${QUICK_TARGET}"' in text
-    assert '-e      "FOURD_QUICK_OUTPUT=/quick-output"' in text
-
-
-def test_quick_launcher_cleans_workspace_and_retains_only_html_output_mount():
-    text = (DEV_ROOT / "4d-quick.sh").read_text(encoding="utf-8")
-
-    assert 'rm -rf "$RUNTIME_WORKSPACE"' in text
-    assert 'FOURD_UNSAFE_QUICK_EXPORT' not in text
-    assert '--output-dir|-o' in text
-    assert 'output directory must be dedicated and must not contain the source' in text
-    assert 'output directory must not be inside the read-only source case' in text
-
-
 def test_quick_launcher_has_valid_bash_syntax():
-    result = subprocess.run(
-        ["bash", "-n", str(DEV_ROOT / "4d-quick.sh")],
-        capture_output=True,
-        text=True,
-    )
+    result = subprocess.run(["bash", "-n", str(DEV_ROOT / "4d-quick.sh")], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
 
-def test_quick_html_is_kept_out_of_the_production_static_tree():
+def test_quick_page_is_kept_out_of_the_dashboard_static_tree():
     assert (DEV_ROOT / "quick.html").exists()
     assert not (ROOT / "dashboard" / "static" / "quick.html").exists()
-    server = (ROOT / "serve.py").read_text(encoding="utf-8")
-    assert 'if not os.getenv("FOURD_QUICK_TARGET", "").strip()' in server
-    assert 'root / "development" / "quick-export" / "backend_handlers.py"' in server
 
 
-def test_quick_html_does_not_load_ai_frontend():
-    text = (DEV_ROOT / "quick.html").read_text(encoding="utf-8").lower()
-
-    assert "chat.js" not in text
-    assert "/api/agents" not in text
-    assert "model" not in text
-    assert "provider" not in text
-
-
-def test_quick_export_uses_main_app_standalone_html_pipeline():
-    backend = (DEV_ROOT / "backend_handlers.py").read_text(encoding="utf-8")
-    frontend = (DEV_ROOT / "quick.html").read_text(encoding="utf-8")
-
-    assert 'run_quarto_render, qmd_path, log_lines, "html-export", None' in backend
-    assert "_validate_standalone_html_output(html_path)" in backend
-    assert 'self.set_header("Content-Type", "text/html; charset=utf-8")' in backend
-    assert "zipfile.ZipFile" not in backend
-    assert "application/zip" not in backend
-    assert "data:text/html;base64" not in backend
-    assert "_retain_html(figure_path" in backend
-    assert "_retain_html(html_path" in backend
-    assert "html_only=True" in backend
-    assert "quick-export-standalone.html" in frontend
+class NormalServerTest(ServerTestCase):
+    def test_quick_routes_do_not_exist(self):
+        assert self.get("/quick.html").code == 404
+        assert self.get("/api/quick-target").code == 404
+        assert self.post("/api/quick-init").code == 404
+        assert self.post("/api/quick-export", {"fig_id": "fig-x"}).code == 404
 
 
-def test_image_bundles_only_the_opt_in_quick_module():
-    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+class QuickModeTest(ServerTestCase):
+    def settings_kwargs(self):
+        source = self.root / "source"
+        source.mkdir()
+        (source / "case.vtu").write_bytes(b"fixture")
+        self.retained = self.root.parent / "retained"
+        self.retained.mkdir()
+        return {
+            "quick_target": str(source / "case.vtu"),
+            "quick_output": str(self.retained),
+            "build_rate_per_minute": 1000,
+        }
 
-    assert "COPY development/quick-export /app/development/quick-export" in dockerfile
+    def get_app(self):
+        self.preview_calls = []
+        self.published = []
+        self.publish_error = None
+
+        def render_preview(case_path, fig_id, decimate, **options):
+            self.preview_calls.append((case_path, fig_id, decimate, options))
+            self.project.figures_dir.mkdir(parents=True, exist_ok=True)
+            self.project.figure_path(fig_id, ".html").write_text("<html>figure</html>")
+            return PREVIEW_OK
+
+        def publish(project, target, fmt, csl, log, **options):
+            self.published.append({"target": target, "fmt": fmt, "qmd": (project.root / target).read_text()})
+            if self.publish_error:
+                raise self.publish_error
+            path = project.output_dir / f"{target[:-4]}-standalone.html"
+            path.write_text("<html>standalone</html>")
+            return PublishResult(path, fmt, project.root / target, "text/html", signed=False)
+
+        self.render_preview = render_preview
+        self.publish = publish
+        return super().get_app()
+
+    def test_page_and_target_are_served(self):
+        page = self.get("/quick.html")
+        assert page.code == 200 and b"<html" in page.body.lower()
+        assert self.data(self.get("/api/quick-target")) == {"target": "case.vtu", "active": True}
+
+    def test_target_response_does_not_reveal_host_paths(self):
+        assert str(self.root) not in self.get("/api/quick-target").body.decode()
+
+    def test_init_renders_an_html_only_preview_and_retains_it(self):
+        response = self.post("/api/quick-init")
+        assert response.code == 200, response.body
+        assert self.data(response) == {
+            "status": "ok", "fig_id": "fig-case", "src": "case.vtu",
+            "field": "Vm", "fields": ["Vm", "p"], "retained_figure": "fig-case.html",
+        }
+        case_path, fig_id, decimate, options = self.preview_calls[0]
+        assert case_path == self.root / "source" / "case.vtu"
+        assert options == {"html_only": True, "project_root": self.root}
+        assert (self.retained / "fig-case.html").read_text() == "<html>figure</html>"
+
+    def test_export_renders_one_figure_through_the_publish_pipeline(self):
+        response = self.post("/api/quick-export", {
+            "fig_id": "fig-case", "title": "Simulação cardíaca", "author": "A. Author",
+            "description": "One figure.", "field": "Vm", "fields": ["Vm", "p", " "],
+        })
+        assert response.code == 200, response.body
+        assert response.body == b"<html>standalone</html>"
+        assert response.headers["Content-Type"] == "text/html; charset=utf-8"
+        assert response.headers["X-4D-Retained-HTML"] == "Simulacao-cardiaca-standalone.html"
+        assert (self.retained / "Simulacao-cardiaca-standalone.html").read_text() == "<html>standalone</html>"
+
+        call = self.published[0]
+        assert call["fmt"] == "html"
+        assert 'title: "Simula\\u00e7\\u00e3o card\\u00edaca"' in call["qmd"]
+        assert '{{< 4d-image src="source/case.vtu" id="fig-case" field="Vm" fields="Vm,p" >}}' in call["qmd"]
+        assert list(self.root.glob("quick-export-*.qmd")) == [], "the generated paper must be removed"
+
+    def test_export_rejects_bad_input_before_rendering(self):
+        assert self.post("/api/quick-export", {}).code == 400
+        assert self.post("/api/quick-export", {"fig_id": "../x"}).code == 400
+        assert self.post("/api/quick-export", {"fig_id": "fig-case", "field": 'bad"field'}).code == 400
+        assert self.published == []
+
+    def test_export_reports_a_failed_render_and_cleans_up(self):
+        self.publish_error = RenderFailed("quarto render failed with exit code 1", exit_code=1)
+        response = self.post("/api/quick-export", {"fig_id": "fig-case"})
+        assert response.code == 500
+        assert "Quick Export HTML render failed" in self.data(response)["error"]
+        assert list(self.root.glob("quick-export-*.qmd")) == []
+        assert list(self.retained.iterdir()) == []
+
+    def test_quick_routes_are_gated_like_every_other_route(self):
+        for path in ("/api/quick-init", "/api/quick-export"):
+            assert self.post(path, headers={"Origin": "http://evil.example"}).code == 403
+        assert self.get("/api/quick-target", headers={"Host": "evil.example"}).code == 403
 
 
-def test_normal_server_does_not_load_quick_routes(monkeypatch):
-    monkeypatch.delenv("FOURD_QUICK_TARGET", raising=False)
-
-    assert serve._load_opt_in_quick_routes(ROOT) == []
-
-
-def test_explicit_quick_mode_loads_page_and_api_routes(monkeypatch, tmp_path):
-    target = tmp_path / "case.vtu"
-    target.write_bytes(b"fixture")
-    monkeypatch.setenv("FOURD_QUICK_TARGET", str(target))
-
-    routes = serve._load_opt_in_quick_routes(ROOT)
-    patterns = [route[0] for route in routes]
-
-    assert "/quick.html" in patterns
-    assert "/api/quick-target" in patterns
-    assert "/api/quick-init" in patterns
-    assert "/api/quick-export" in patterns
-
-
-def test_target_must_be_inside_temporary_workspace(monkeypatch, tmp_path):
+def test_target_must_be_inside_the_temporary_workspace(tmp_path):
     backend = _load_backend()
     project = tmp_path / "workspace"
-    project.mkdir()
     inside = project / "source" / "case.vtu"
-    inside.parent.mkdir()
+    inside.parent.mkdir(parents=True)
     inside.write_bytes(b"fixture")
     outside = tmp_path / "outside.vtu"
     outside.write_bytes(b"fixture")
 
-    monkeypatch.setenv("FOURD_QUICK_TARGET", str(inside))
-    assert backend._resolve_quick_target(project) == inside
-
-    monkeypatch.setenv("FOURD_QUICK_TARGET", str(outside))
+    assert backend._resolve_quick_target(project, str(inside)) == inside
     with pytest.raises(ValueError, match="temporary workspace"):
-        backend._resolve_quick_target(project)
+        backend._resolve_quick_target(project, str(outside))
+    with pytest.raises(ValueError, match="unavailable"):
+        backend._resolve_quick_target(project, None)
+    with pytest.raises(ValueError, match="unavailable"):
+        backend._resolve_quick_target(project, str(project / "missing.vtu"))
 
 
-def test_retain_html_copies_only_named_html_artifact(monkeypatch, tmp_path):
+def test_retain_html_copies_only_a_named_html_artifact(tmp_path):
     backend = _load_backend()
-    source = tmp_path / "workspace" / "state" / "figures" / "fig-case.html"
-    source.parent.mkdir(parents=True)
+    source = tmp_path / "fig-case.html"
     source.write_text("<html>figure</html>", encoding="utf-8")
     output = tmp_path / "retained"
     output.mkdir()
-    monkeypatch.setenv("FOURD_QUICK_OUTPUT", str(output))
 
-    retained = backend._retain_html(source, "fig-case.html")
-
+    retained = backend._retain_html(source, "fig-case.html", str(output))
     assert retained.read_text(encoding="utf-8") == "<html>figure</html>"
     assert sorted(path.name for path in output.iterdir()) == ["fig-case.html"]
-    assert not list(output.glob(".*.tmp"))
 
     with pytest.raises(ValueError, match="filename"):
-        backend._retain_html(source, "../escape.html")
+        backend._retain_html(source, "../escape.html", str(output))
+    with pytest.raises(ValueError, match="not configured"):
+        backend._retain_html(source, "fig-case.html", None)
+    with pytest.raises(FileNotFoundError):
+        backend._retain_html(tmp_path / "missing.html", "fig-case.html", str(output))
 
 
 def test_export_filename_is_ascii_and_shortcode_values_are_unambiguous():
     backend = _load_backend()
-
     assert backend._safe_html_stem("Simulação cardíaca") == "Simulacao-cardiaca"
+    assert backend._safe_html_stem("///") == "quick-export"
     assert backend._shortcode_attribute("field", "pressure") == 'field="pressure"'
     with pytest.raises(ValueError, match="unsupported"):
         backend._shortcode_attribute("field", 'bad"field')

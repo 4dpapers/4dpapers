@@ -1,19 +1,14 @@
-"""
-4Dpapers HTML Export Template Engine.
+"""HTML export templates: preset CSS, embedded fonts and an optional figure index.
 
-Provides:
-  - TEMPLATES          : dict of preset CSS override strings
-  - apply_template()   : inject CSS + optional figure index into a rendered HTML doc
-  - inject_figure_index(): scan figcaptions and build a <table> index of figures
-
-Usage (from template_plugin.py):
-    from _extensions.4dpaper.export_templates import apply_template
-    final_html = apply_template(html_text, template="academic", add_index=True)
+``apply_template`` rewrites a rendered HTML document. It must run before the
+document is signed.
 """
 from __future__ import annotations
 
+import base64
 import html as _html
 import re
+from pathlib import Path
 from typing import Optional
 
 # ---------------------------------------------------------------------------
@@ -307,7 +302,6 @@ def inject_figure_index(html: str) -> str:
 # Template Application
 # ---------------------------------------------------------------------------
 
-_STYLE_INJECTION_COMMENT = '<!-- fourd-template-css -->'
 
 _RESPONSIVE_FIGURE_CSS = """\
 /* 4Dpapers responsive figure guardrails */
@@ -397,82 +391,93 @@ def _sanitise_custom_css(css: str) -> str:
     return re.sub(r"</\s*style", r"<\\/style", css, flags=re.IGNORECASE)
 
 
+# Font files (WOFF2, vendored with the dashboard) each preset's CSS names.
+# (family, weight, style, file name)
+TEMPLATE_FONTS: dict[str, tuple[tuple[str, int, str, str], ...]] = {
+    "academic": (
+        ("Crimson Pro", 400, "normal", "CrimsonPro-400.woff2"),
+        ("Crimson Pro", 400, "italic", "CrimsonPro-400i.woff2"),
+        ("Crimson Pro", 600, "normal", "CrimsonPro-600.woff2"),
+    ),
+    "modern": (
+        ("Inter", 400, "normal", "Inter-400.woff2"),
+        ("Inter", 500, "normal", "Inter-500.woff2"),
+        ("Inter", 600, "normal", "Inter-600.woff2"),
+        ("Inter", 700, "normal", "Inter-700.woff2"),
+    ),
+    "compact": (
+        ("Source Sans 3", 400, "normal", "SourceSans3-400.woff2"),
+        ("Source Sans 3", 600, "normal", "SourceSans3-600.woff2"),
+    ),
+    "preprint": (
+        ("Lato", 400, "normal", "Lato-400.woff2"),
+        ("Lato", 400, "italic", "Lato-400i.woff2"),
+        ("Lato", 700, "normal", "Lato-700.woff2"),
+    ),
+    "custom": (),
+}
+
+
+def font_face_css(template: str, fonts_dir: Path) -> str:
+    """``@font-face`` rules for ``template`` with the font files inlined.
+
+    The export is a single self-contained file, so the fonts travel inside it
+    as data URIs. A missing font file is an error rather than a silent
+    fallback to whatever the reader's system has.
+    """
+    rules = []
+    for family, weight, style, file_name in TEMPLATE_FONTS[template]:
+        encoded = base64.b64encode((Path(fonts_dir) / file_name).read_bytes()).decode("ascii")
+        rules.append(
+            "@font-face {\n"
+            f"  font-family: '{family}';\n"
+            f"  font-style: {style};\n"
+            f"  font-weight: {weight};\n"
+            "  font-display: swap;\n"
+            f"  src: url(data:font/woff2;base64,{encoded}) format('woff2');\n"
+            "}"
+        )
+    return "\n".join(rules)
+
+
 def apply_template(
     html: str,
     *,
     template: str = "academic",
     custom_css: Optional[str] = None,
     add_index: bool = False,
+    fonts_dir: Optional[Path] = None,
 ) -> str:
-    """Apply a named template (and optional custom CSS) to an export HTML document.
+    """Apply a preset (and optional custom CSS) to a rendered HTML document.
 
-    Parameters
-    ----------
-    html : str
-        Full rendered HTML document (paperview or standalone).
-    template : str
-        One of: 'academic', 'modern', 'compact', 'preprint', 'custom'.
-    custom_css : str | None
-        When ``template == 'custom'`` (or always), additional CSS injected
-        after the preset. When ``template == 'custom'`` and ``custom_css``
-        is not provided, the default custom starter is used.
-    add_index : bool
-        When True, inject a List-of-Figures table at the top of the document.
-
-    Returns
-    -------
-    str
-        Modified HTML string.
+    ``fonts_dir`` is the directory holding the vendored WOFF2 files; when given,
+    the preset's fonts are embedded. Without it the preset's font stacks fall
+    back to system fonts.
     """
-    # Resolve CSS
     if template not in TEMPLATES:
         raise ValueError(
             f"unknown template {template!r}; expected one of {sorted(TEMPLATES)}"
         )
-    preset_css = TEMPLATES[template]
 
-    parts = [
-        f'<style id="fourd-template-preset">\n{preset_css}\n</style>',
+    parts = []
+    if fonts_dir is not None and TEMPLATE_FONTS[template]:
+        parts.append(
+            f'<style id="fourd-template-fonts">\n{font_face_css(template, fonts_dir)}\n</style>'
+        )
+    parts += [
+        f'<style id="fourd-template-preset">\n{TEMPLATES[template]}\n</style>',
         f'<style id="fourd-template-responsive-figures">\n{_RESPONSIVE_FIGURE_CSS}\n</style>',
     ]
-
     if custom_css and custom_css.strip():
         parts.append(f'<style id="fourd-template-custom">\n{_sanitise_custom_css(custom_css)}\n</style>')
-
     injected_css = '\n'.join(parts)
 
-    # Try to inject just before </head>
     if '</head>' in html:
         html = html.replace('</head>', injected_css + '\n</head>', 1)
     else:
-        # Prepend to body as fallback
         html = injected_css + '\n' + html
 
-    # Optionally inject figure index
     if add_index:
         html = inject_figure_index(html)
 
     return html
-
-
-# ---------------------------------------------------------------------------
-# Quick sanity test (run directly: python export_templates.py)
-# ---------------------------------------------------------------------------
-if __name__ == "__main__":
-    sample = """\
-<html><head><title>Test</title></head>
-<body>
-<main class="content" id="quarto-document-content">
-<section id="intro"><h2>Intro</h2><p>Hello world.</p>
-<figure class="fourd-figure"><iframe></iframe>
-<figcaption>Velocity field at t=0.5 s.</figcaption>
-</figure>
-<figure><img src="fig.png"><figcaption>Pressure distribution overview.</figcaption></figure>
-</section>
-</main>
-</body></html>"""
-
-    result = apply_template(sample, template="modern", add_index=True)
-    print("--- modern + index ---")
-    print(result[:2000])
-    print("… OK")
