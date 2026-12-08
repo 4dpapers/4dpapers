@@ -6,7 +6,8 @@ type: software
 authors:
   - family-names: "Nieto de Castro"
     given-names: "Simão"
-version: 0.1.4
+version: 0.2.0
+date-released: 2026-12-08
 repository-code: "https://github.com/4dpapers/4dpapers"
 url: "https://4dpapers.github.io/4dpapers/"
 license: "PolyForm-Noncommercial-1.0.0"
