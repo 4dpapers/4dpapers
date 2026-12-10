@@ -131,6 +131,16 @@ Things that will surprise you:
   VTK reads them; they used to crash the interpreter. Still read untrusted
   data in a child process: a structured XDMF grid can declare any size.
 - A vector field is measured by magnitude everywhere: ranges, colours.
+- Blocks of one step (Exodus element blocks, CGNS zones, EnSight parts, the
+  parts of a PVD step, `.vtm` blocks) are joined at the nodes they share, so
+  no face between two blocks shows in a figure. Nodes of different blocks
+  closer than 1e-6 of the step's bounding-box diagonal are fused, unless a
+  block has two points there. A point field must agree on the copies (within
+  1e-6 of its largest magnitude; NaN, as in a block that lacks the field,
+  agrees with anything). If any point field differs across any interface,
+  nothing in that step is fused and both values are kept as stored: such a
+  step has more points than its neighbours. A single block is never changed.
+  (`fourdpapers/readers/_blocks.py::combine`)
 
 ## 4. Shortcodes
 
