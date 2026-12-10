@@ -6,12 +6,16 @@
     fourdpapers validate PAPER.qmd                check a paper before rendering it
     fourdpapers render   PAPER.qmd --to html|pdf  build the paper
     fourdpapers state    show|list|set-camera|set-field|clear ...
+    fourdpapers doctor                            is everything the tool needs installed?
     fourdpapers serve    --workspace DIR          the browser dashboard
 
 Every command but `serve` prints exactly one JSON object on stdout and keeps
 progress and library chatter on stderr. The object always has `"ok"`; when it
 is false there is an `"error"` and the exit status is 1. A malformed command
 line exits 2 with a usage message on stderr.
+
+`--format text` (before or after the command) prints a short plain summary a
+person can read instead; JSON stays the default, also on a terminal.
 """
 from __future__ import annotations
 
@@ -20,12 +24,14 @@ import contextlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 from . import __version__
 from .project import Project, is_valid_fig_id
+from .publish import find_quarto
 
 
 class CommandError(Exception):
@@ -514,26 +520,318 @@ def state(args) -> dict:
     return {"project": str(project.root), **_figure_state(project, fig_id)}
 
 
+# ── doctor ────────────────────────────────────────────────────────────────────
+
+PINNED_QUARTO = "1.8.27"
+MINIMUM_PYTHON = (3, 11)
+
+_OFFSCREEN_PROBE = (
+    "import pyvista as pv\n"
+    "p = pv.Plotter(off_screen=True, window_size=(32, 32))\n"
+    "p.add_mesh(pv.Sphere())\n"
+    "assert p.screenshot(return_img=True).size\n"
+    "p.close()\n"
+)
+
+
+def _check(name: str, status: str, detail: str, fix: str | None = None) -> dict:
+    check = {"name": name, "status": status, "detail": detail}
+    if status != "ok":
+        check["fix"] = fix or ""
+    return check
+
+
+def _check_python() -> dict:
+    version = ".".join(str(part) for part in sys.version_info[:3])
+    if sys.version_info[:2] >= MINIMUM_PYTHON:
+        return _check("python", "ok", f"{version} ({sys.executable})")
+    return _check(
+        "python", "error", f"{version}, but 4Dpapers needs {'.'.join(map(str, MINIMUM_PYTHON))} or newer",
+        f"Create the virtual environment with Python {'.'.join(map(str, MINIMUM_PYTHON))} or newer and reinstall.")
+
+
+def _check_quarto() -> dict:
+    path = find_quarto()
+    fix = f"Install Quarto {PINNED_QUARTO} from https://quarto.org/docs/download/ and put it on PATH."
+    if path is None:
+        return _check("quarto", "error", "not found on PATH (needed to render papers)", fix)
+    try:
+        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=30)
+        version = out.stdout.strip().splitlines()[0] if out.returncode == 0 and out.stdout.strip() else ""
+    except (OSError, subprocess.SubprocessError):
+        version = ""
+    if not version:
+        return _check("quarto", "error", f"{path} does not run", fix)
+    if version != PINNED_QUARTO:
+        return _check(
+            "quarto", "warning", f"{version} at {path}; the version tested and pinned is {PINNED_QUARTO}",
+            f"Install Quarto {PINNED_QUARTO} if a render misbehaves; other versions are untested.")
+    return _check("quarto", "ok", f"{version} at {path}")
+
+
+def _check_tool(name: str, role: str, status_if_missing: str, fix: str) -> dict:
+    path = shutil.which(name)
+    if path is not None:
+        return _check(name, "ok", f"found at {path} ({role})")
+    if status_if_missing == "ok":
+        return _check(name, "ok", f"not found ({role})")
+    return _check(name, status_if_missing, f"not found on PATH ({role})", fix)
+
+
+def _check_module(name: str, fix: str) -> dict:
+    import importlib
+    from importlib import metadata
+
+    try:
+        importlib.import_module(name)
+    except Exception as exc:  # a broken install can fail in any way
+        return _check(name, "error", f"cannot import {name}: {type(exc).__name__}: {exc}", fix)
+    try:
+        version = metadata.version(name)
+    except metadata.PackageNotFoundError:
+        version = "unknown version"
+    return _check(name, "ok", version)
+
+
+def _check_offscreen(importable: bool) -> dict:
+    fix = (
+        "On a machine without a display install OSMesa/EGL libraries or run under xvfb-run; "
+        "set PYVISTA_OFF_SCREEN=true."
+    )
+    if not importable:
+        return _check("offscreen", "error", "not tried: pyvista or vtk cannot be imported", fix)
+    # A broken GL stack can kill the interpreter, so the probe runs in a child.
+    env = {**os.environ, "PYVISTA_OFF_SCREEN": "true"}
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", _OFFSCREEN_PROBE], capture_output=True, text=True, timeout=120, env=env)
+    except subprocess.TimeoutExpired:
+        return _check("offscreen", "error", "off-screen rendering did not finish within 120 s", fix)
+    if out.returncode != 0:
+        lines = [line for line in out.stderr.strip().splitlines() if line.strip()]
+        return _check("offscreen", "error", f"off-screen rendering failed: {lines[-1] if lines else out.returncode}", fix)
+    return _check("offscreen", "ok", "a test scene rendered without a display")
+
+
+def _check_wiring(directory: str) -> dict:
+    root = Path(directory).expanduser().resolve()
+    fix = f"Run `fourdpapers init {directory}`."
+    if not root.is_dir():
+        return _check("project", "error", f"{root} is not a directory", f"Create it with `fourdpapers init {directory}`.")
+    problems = _check_project(Project(root))
+    if problems:
+        return _check("project", "error", "; ".join(problem["message"] for problem in problems), fix)
+    return _check("project", "ok", f"{root} is wired to this installation's extension")
+
+
+def doctor(args) -> dict:
+    checks = [
+        _check_python(),
+        _check_quarto(),
+        _check_tool("lualatex", "needed for PDF output only", "warning",
+                    "Install a TeX distribution with LuaLaTeX (for example TeX Live or MacTeX) to render PDFs."),
+        _check_tool("node", "needed to run the tests only", "ok", ""),
+        _check_module("pyvista", "Reinstall with `pip install -e .` in the virtual environment."),
+        _check_module("vtk", "Reinstall with `pip install -e .` in the virtual environment."),
+    ]
+    imported = all(check["status"] == "ok" for check in checks if check["name"] in ("pyvista", "vtk"))
+    checks.append(_check_offscreen(imported))
+    if args.project:
+        checks.append(_check_wiring(args.project))
+    failed = [check["name"] for check in checks if check["status"] == "error"]
+    result = {"checks": checks, "summary": {
+        status: sum(1 for check in checks if check["status"] == status) for status in ("ok", "warning", "error")}}
+    if failed:
+        raise CommandError(f"{len(failed)} check(s) failed: {', '.join(failed)}", **result)
+    return result
+
+
+# ── Text output ───────────────────────────────────────────────────────────────
+
+def _issue_line(issue: dict) -> str:
+    where = issue.get("file", "")
+    if where and "line" in issue:
+        where = f"{where}:{issue['line']}"
+    return f"{where}: {issue['message']}" if where else issue["message"]
+
+
+def _table(rows: list[list[str]]) -> list[str]:
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return [("  ".join(cell.ljust(width) for cell, width in zip(row, widths))).rstrip() for row in rows]
+
+
+def _number(value) -> str:
+    return f"{value:.6g}" if isinstance(value, (int, float)) else str(value)
+
+
+def _text_inspect(r: dict) -> list[str]:
+    n, shown = r["n_steps"], r["time_steps"]
+    times = f"{_number(shown[0])} to {_number(shown[-1])}" if n > 1 else _number(shown[0]) if shown else "-"
+    mesh = r["mesh"]
+    lines = [
+        f"{r['path']} ({r['format']})",
+        f"{n} step{'s' if n != 1 else ''}, times {times}; described at step {r['step']}",
+        f"mesh: {mesh['type']}, {mesh['n_points']} points, {mesh['n_cells']} cells",
+        "bounds: " + ", ".join(_number(v) for v in mesh["bounds"]),
+    ]
+    if r["fields"]:
+        covers = f" (ranges over {r['ranges_cover']})" if r.get("ranges_cover") else ""
+        rows = [["FIELD", "ASSOCIATION", "COMPONENTS", "RANGE"]]
+        for name, info in r["fields"].items():
+            low_high = info.get("range")
+            rows.append([
+                name, info["association"], "-" if info["components"] is None else str(info["components"]),
+                f"{_number(low_high[0])} to {_number(low_high[1])}" if low_high else "-"])
+        lines += ["", f"fields{covers}:", *_table(rows)]
+    else:
+        lines += ["", "no fields"]
+    return lines
+
+
+def _text_snapshot(r: dict) -> list[str]:
+    what = f"field {r['field']}" if r["field"] else "geometry only"
+    lines = [f"wrote {r['output']} ({what}, step {r['step']} of {r['n_steps']})"]
+    if r.get("range"):
+        lines.append(f"colour range: {_number(r['range'][0])} to {_number(r['range'][1])}")
+    if r.get("html"):
+        lines.append(f"interactive figure: {r['html']}")
+    lines.append("camera: " + json.dumps(r["camera"]))
+    return lines
+
+
+def _text_init(r: dict) -> list[str]:
+    lines = [f"workspace ready: {r['project']}"]
+    for key in ("created", "linked", "kept"):
+        if r.get(key):
+            lines.append(f"{key}: {', '.join(r[key])}")
+    return lines
+
+
+def _text_validate(r: dict) -> list[str]:
+    lines = [f"{_issue_line(issue)} [{issue['code']}]" for issue in r["errors"]]
+    lines += [f"{_issue_line(issue)} [warning: {issue['code']}]" for issue in r["warnings"]]
+    count = len(r["figures"])
+    if not r["errors"]:
+        lines.append(f"{r['paper']}: no problems found, {count} figure{'s' if count != 1 else ''}"
+                     f"{'' if r['data_checked'] else ' (data not opened)'}")
+    return lines
+
+
+def _text_render(r: dict) -> list[str]:
+    lines = [f"wrote {r['output']} ({r['format']}, {r['bytes']:,} bytes, {r['seconds']} s)"]
+    lines += r["warnings"]
+    return lines
+
+
+def _text_state_one(r: dict) -> list[str]:
+    camera = "saved" if r.get("camera") else "none"
+    selection = json.dumps(r["selection"]) if r.get("selection") else "none"
+    lines = [f"{r['fig_id']}: camera {camera}{' (locked)' if r.get('locked') else ''}, selection {selection}"]
+    shows = r.get("shows")
+    if shows:
+        lines.append("  shows: " + ", ".join(f"{k} {_number(v) if not isinstance(v, (dict, list)) else json.dumps(v)}"
+                                              for k, v in shows.items() if v is not None))
+    return lines
+
+
+def _text_state(r: dict) -> list[str]:
+    if "figures" in r:
+        lines = [f"{len(r['figures'])} figure(s) in {r['project']}"]
+        for figure in r["figures"]:
+            lines += _text_state_one(figure)
+        return lines
+    lines = _text_state_one(r)
+    if r.get("removed"):
+        lines.append("removed: " + ", ".join(r["removed"]))
+    return lines
+
+
+def _text_doctor(r: dict) -> list[str]:
+    lines = []
+    for check in r["checks"]:
+        lines.append(f"{check['status']:<7} {check['name']}: {check['detail']}")
+        if check.get("fix"):
+            lines.append(f"        fix: {check['fix']}")
+    return lines
+
+
+_TEXT = {
+    "inspect": _text_inspect, "snapshot": _text_snapshot, "init": _text_init, "validate": _text_validate,
+    "render": _text_render, "state": _text_state, "doctor": _text_doctor,
+}
+
+
+def format_text(command: str, payload: dict) -> tuple[str, str]:
+    """(stdout, stderr) for a result: what a person reads, with the same exit status."""
+    ok = payload["ok"]
+    body = {key: value for key, value in payload.items() if key not in ("ok", "error")}
+    try:
+        lines = _TEXT[command](body)
+    except (KeyError, IndexError, TypeError):
+        lines = [] if not ok else [f"{key}: {value}" for key, value in body.items()]
+    out = "\n".join(lines) + "\n" if lines else ""
+    err = "" if ok else f"error: {payload['error']}\n"
+    return out, err
+
+
 # ── Command line ──────────────────────────────────────────────────────────────
 
 
+def _examples_of(*commands: str) -> str:
+    return "Examples:\n" + "\n".join(f"  {command}" for command in commands)
+
+
+_EXAMPLES = {
+    "inspect": _examples_of(
+        "fourdpapers inspect examples/niederer/data/niederer/niederer.vtk.series --all-steps",
+        "fourdpapers inspect case.foam --step first --format text"),
+    "snapshot": _examples_of(
+        "fourdpapers snapshot examples/niederer/data/niederer/niederer.vtk.series --field Vm --time last -o /tmp/vm.png",
+        "fourdpapers snapshot data.vtu --camera xy -o top.png"),
+    "init": _examples_of("fourdpapers init my-paper", "fourdpapers init existing-project --no-starter"),
+    "validate": _examples_of("fourdpapers validate my-paper/main.qmd", "fourdpapers validate my-paper --format text"),
+    "render": _examples_of(
+        "fourdpapers render my-paper/main.qmd --to html", "fourdpapers render my-paper/main.qmd --to pdf -o paper.pdf"),
+    "state": _examples_of(
+        "fourdpapers state show niederer-slab --project my-paper",
+        "fourdpapers state set-camera niederer-slab --project my-paper --camera @camera.json"),
+    "doctor": _examples_of("fourdpapers doctor --format text", "fourdpapers doctor --project my-paper"),
+    "serve": _examples_of("fourdpapers serve --workspace my-paper --port 5006"),
+}
+
+
 def build_parser() -> argparse.ArgumentParser:
+    # Every command accepts --format too, so `fourdpapers doctor --format text` works
+    # as well as `fourdpapers --format text doctor`. SUPPRESS keeps a value given
+    # before the command from being overwritten by the subparser's default.
+    shared = argparse.ArgumentParser(add_help=False)
+    shared.add_argument("--format", choices=("json", "text"), default=argparse.SUPPRESS,
+                        help="json (default): one JSON object; text: a short summary for people")
     parser = argparse.ArgumentParser(
         prog="fourdpapers",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Scientific papers with live 3D/4D figures: inspect data, take snapshots, "
-                    "validate and render papers. Every command prints one JSON object on stdout.",
+                    "validate and render papers. Every command prints one JSON object on stdout "
+                    "unless --format text is given.",
+        epilog=_examples_of("fourdpapers doctor --format text", "fourdpapers init my-paper"),
     )
+    parser.add_argument("--format", choices=("json", "text"), default="json",
+                        help="json (default): one JSON object on stdout; text: a short summary for people")
     parser.add_argument("--version", action="version", version=f"fourdpapers {__version__}")
     commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
-    p = commands.add_parser("inspect", help="what a dataset contains: steps, times, fields and their ranges")
+    def _kw(name: str) -> dict:
+        return {"parents": [shared], "formatter_class": argparse.RawDescriptionHelpFormatter,
+                "epilog": _EXAMPLES[name]}
+
+    p = commands.add_parser("inspect", **_kw("inspect"), help="what a dataset contains: steps, times, fields and their ranges")
     p.add_argument("data", help="a data file, case marker (.foam), index (.series, .pvd) or directory of meshes")
     p.add_argument("--step", default="last", help="step whose mesh and fields are described: first, mid, last or an index (default: last)")
     p.add_argument("--all-steps", action="store_true", help="list fields found at any step and take ranges over every step (reads all of them)")
     p.add_argument("--no-ranges", action="store_true", help="skip the value ranges")
     p.set_defaults(run=inspect)
 
-    p = commands.add_parser("snapshot", help="render one PNG of a dataset, no paper needed")
+    p = commands.add_parser("snapshot", **_kw("snapshot"), help="render one PNG of a dataset, no paper needed")
     p.add_argument("data")
     p.add_argument("-o", "--output", required=True, help="PNG file to write")
     p.add_argument("--field", help="field to colour by (default: geometry only)")
@@ -545,17 +843,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--html", help="also write the interactive figure to this HTML file")
     p.set_defaults(run=snapshot)
 
-    p = commands.add_parser("init", help="make a directory a paper workspace (safe to repeat)")
+    p = commands.add_parser("init", **_kw("init"), help="make a directory a paper workspace (safe to repeat)")
     p.add_argument("directory")
     p.add_argument("--no-starter", action="store_true", help="do not add a starter paper to an empty directory")
     p.set_defaults(run=init)
 
-    p = commands.add_parser("validate", help="check a paper's figures against its data without rendering")
+    p = commands.add_parser("validate", **_kw("validate"), help="check a paper's figures against its data without rendering")
     p.add_argument("paper", help="a root-level .qmd, or a project directory (its main paper)")
     p.add_argument("--no-data", action="store_true", help="check shortcodes and paths only; do not open the data")
     p.set_defaults(run=validate)
 
-    p = commands.add_parser("render", help="build a paper to a file under _output/")
+    p = commands.add_parser("render", **_kw("render"), help="build a paper to a file under _output/")
     p.add_argument("paper", help="a root-level .qmd, or a project directory (its main paper)")
     p.add_argument("--to", choices=sorted(_RENDER_FORMATS), default="html",
                    help="html: one self-contained interactive file; pdf: LaTeX PDF with static figures; "
@@ -568,7 +866,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--log-lines", type=int, default=20, help="lines of build log in the result (default: 20)")
     p.set_defaults(run=render)
 
-    p = commands.add_parser("state", help="saved cameras and field/time selections of a project's figures")
+    p = commands.add_parser("state", **_kw("state"), help="saved cameras and field/time selections of a project's figures")
     actions = p.add_subparsers(dest="action", required=True, metavar="ACTION")
     for name, text in (("show", "one figure's saved state and what its last build shows"),
                        ("list", "every figure with saved state or generated output"),
@@ -586,6 +884,10 @@ def build_parser() -> argparse.ArgumentParser:
             action.add_argument("--time")
     p.set_defaults(run=state)
 
+    p = commands.add_parser("doctor", **_kw("doctor"), help="check that everything 4Dpapers needs is installed and works")
+    p.add_argument("--project", metavar="DIR", help="also check that this directory is wired to this installation")
+    p.set_defaults(run=doctor)
+
     commands.add_parser(
         "serve", help="start the browser dashboard: fourdpapers serve --workspace DIR [--port N]", add_help=False,
     )
@@ -595,6 +897,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["serve"]:
+        if argv[1:2] in (["-h"], ["--help"]):
+            print(f"usage: fourdpapers serve [options]\n\n{_EXAMPLES['serve']}\n\nThe server's options:\n")
+            sys.stdout.flush()
         # The server has its own options; they are passed through untouched.
         from dashboard.server import main as serve
 
@@ -611,6 +916,11 @@ def main(argv: list[str] | None = None) -> int:
     except CommandError as exc:
         payload = {"ok": False, "error": str(exc), **exc.details}
         code = 1
+    if args.format == "text":
+        out, err = format_text(args.command, payload)
+        stdout.write(out)
+        sys.stderr.write(err)
+        return code
     json.dump(payload, stdout, indent=2, default=str)
     stdout.write("\n")
     return code

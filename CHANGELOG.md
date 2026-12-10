@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+
+- `fourdpapers doctor` checks Python, Quarto (against the pinned 1.8.27),
+  `lualatex`, Node, pyvista, vtk and off-screen rendering, and with
+  `--project DIR` the project wiring `validate` checks. Each check has a
+  status and, when not ok, a one-sentence fix; only errors make it exit 1.
+- `--format text` on every command prints a short summary for people
+  (`file:line: message` for `validate`, a field table for `inspect`, one line
+  per check for `doctor`). JSON stays the default, also on a terminal.
+- Every subcommand's `--help` ends with usage examples.
+
 ### Fixed
 
 - Malformed data files no longer crash the interpreter inside VTK's readers:
