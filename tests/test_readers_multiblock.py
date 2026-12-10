@@ -209,23 +209,74 @@ def test_values_within_the_value_tolerance_are_one_node(tmp_path):
 # ── across time steps ──────────────────────────────────────────────────────
 
 
-def test_each_step_decides_alone_and_its_fields_line_up_with_its_points(tmp_path):
-    """Continuous at step 0, discontinuous at step 1: step 0 is joined and
-    step 1 keeps both copies, and in both each value sits on its own point."""
+def _stepped_parts(jump_at: int | None, n_steps: int = 3) -> list[list[pv.DataSet]]:
+    """Two hexahedra per step with point field p = 10 x; from step `jump_at`
+    on, the second block carries 50 more, so p differs across the interface."""
     def part(k, step):
-        values = (UNIT[:, 0] + k) * 10 + (k * 50 if step == 1 else 0)
-        return _with_point_field(hexahedron(k), "p", values)
+        jump = 50 if jump_at is not None and step >= jump_at else 0
+        return _with_point_field(hexahedron(k), "p", (UNIT[:, 0] + k) * 10 + k * jump)
 
-    with open_dataset(_pvd(tmp_path, [[part(0, 0), part(1, 0)], [part(0, 1), part(1, 1)]])) as ds:
-        joined, apart = ds.mesh(0), ds.mesh(1)
-        assert_joined(joined)
-        assert apart.n_points == 16
-        assert all(by_position(joined, "p")[key] == [10.0] for key in INTERFACE)
-        assert all(sorted(by_position(apart, "p")[key]) == [10.0, 60.0] for key in INTERFACE)
+    return [[part(0, step), part(1, step)] for step in range(n_steps)]
+
+
+@pytest.mark.parametrize("first_read", [0, 2])
+def test_a_field_that_differs_at_any_step_leaves_every_step_unjoined(tmp_path, first_read):
+    """The field agrees at steps 0 and 1 and differs at step 2: no step is
+    joined, every step has the same 16 points, and both values are kept."""
+    with open_dataset(_pvd(tmp_path, _stepped_parts(jump_at=2)), cache_size=0) as ds:
+        ds.mesh(first_read)
+        meshes = [ds.mesh(step) for step in range(ds.n_steps)]
+        assert [m.n_points for m in meshes] == [16, 16, 16]
+        assert all(np.array_equal(m.points, meshes[0].points) for m in meshes)
+        assert all(sorted(by_position(meshes[0], "p")[key]) == [10.0, 10.0] for key in INTERFACE)
+        assert all(sorted(by_position(meshes[2], "p")[key]) == [10.0, 60.0] for key in INTERFACE)
+        assert surface(meshes[0]).n_cells == 12
         assert ds.field_range("p") == (0.0, 70.0)
-        # Read again, in the other order, from a fresh dataset: same answer.
-    with open_dataset(tmp_path / "run.pvd", cache_size=0) as ds:
-        assert [ds.mesh(1).n_points, ds.mesh(0).n_points] == [16, 12]
+
+
+def test_a_field_that_agrees_at_every_step_joins_every_step(tmp_path):
+    with open_dataset(_pvd(tmp_path, _stepped_parts(jump_at=None)), cache_size=0) as ds:
+        meshes = [ds.mesh(step) for step in (2, 0, 1)]
+        for mesh in meshes:
+            assert_joined(mesh)
+            assert np.array_equal(mesh.points, meshes[0].points)
+            assert all(by_position(mesh, "p")[key] == [10.0] for key in INTERFACE)
+
+
+def test_the_decision_reads_every_step_once_then_reads_stay_lazy(tmp_path):
+    with open_dataset(_pvd(tmp_path, _stepped_parts(jump_at=None, n_steps=5)), cache_size=0) as ds:
+        reads: list[int] = []
+        original = ds._read
+        ds._read = lambda step: reads.append(step) or original(step)
+        ds.mesh(3)
+        assert sorted(reads) == [0, 1, 2, 3, 4]
+        reads.clear()
+        ds.mesh(1)
+        assert reads == [1]
+
+
+def test_blocks_that_slide_apart_later_are_never_joined(tmp_path):
+    """The interface nodes coincide at step 0 only: one map does not fit every
+    step, so no step is joined, and the point count never changes."""
+    steps = []
+    for step in range(3):
+        second = hexahedron(1)
+        second.points = np.asarray(second.points) + [0, 0.25 * step, 0]
+        steps.append([hexahedron(0), second])
+    with open_dataset(_pvd(tmp_path, steps)) as ds:
+        assert [ds.mesh(step).n_points for step in range(3)] == [16, 16, 16]
+
+
+def test_each_block_layout_of_a_changing_topology_has_its_own_map(tmp_path):
+    """Step 1 refines the second block (12 points instead of 8): both steps
+    are joined, each with the map of its own layout."""
+    refined = pv.merge([hexahedron(1), hexahedron(2)])
+    assert refined.n_points == 12
+    steps = [[hexahedron(0), hexahedron(1)], [hexahedron(0), refined]]
+    with open_dataset(_pvd(tmp_path, steps)) as ds:
+        assert_joined(ds.mesh(0))
+        mesh = ds.mesh(1)
+        assert mesh.n_points == 16 and surface(mesh).n_cells == 14
 
 
 def test_every_step_of_a_static_mesh_has_the_same_points_in_the_same_order(two_block_exodus):

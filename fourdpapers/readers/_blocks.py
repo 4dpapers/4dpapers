@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from typing import NamedTuple
 
 import numpy as np
 import pyvista as pv
@@ -25,13 +26,48 @@ def leaves(block: pv.DataSet | pv.MultiBlock | None) -> Iterator[pv.DataSet]:
         yield block
 
 
-def combine(blocks: pv.MultiBlock | Iterable[pv.DataSet | pv.MultiBlock]) -> pv.DataSet | None:
-    """Append blocks into one dataset, keeping every array of every block,
-    and join the blocks at the nodes they share.
+class Appended(NamedTuple):
+    """Blocks appended into one mesh; `owner[i]` is the block point `i` came
+    from, or None when there was a single block (returned as it is)."""
+
+    mesh: pv.DataSet
+    owner: np.ndarray | None
+
+    @property
+    def layout(self) -> tuple[int, ...]:
+        """Points per block: steps with the same layout can share one join map."""
+        if self.owner is None:
+            return (self.mesh.n_points,)
+        return tuple(np.bincount(self.owner).tolist())
+
+
+def append(blocks: pv.MultiBlock | Iterable[pv.DataSet | pv.MultiBlock]) -> Appended | None:
+    """Append blocks into one dataset, keeping every array of every block.
 
     VTK's append drops any array that is not present on all inputs. Blocks
     that lack an array get it NaN-filled instead, so a part's data is never
-    lost silently.
+    lost silently. Points keep their block order; nothing is fused here.
+    """
+    items = [blocks] if isinstance(blocks, pv.MultiBlock) else blocks
+    parts = [leaf for item in items for leaf in leaves(item)]  # members may be multi-blocks themselves
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return Appended(parts[0], None)
+    parts = [part.copy(deep=False) for part in parts]
+    for attribute in ("point_data", "cell_data"):
+        _align(parts, attribute)
+    appended = pv.merge(parts, merge_points=False)
+    owner = np.repeat(np.arange(len(parts)), [part.n_points for part in parts])
+    if len(owner) != appended.n_points:  # VTK reordered or dropped points: leave them be
+        return Appended(appended, None)
+    return Appended(appended, owner)
+
+
+def combine(blocks: pv.MultiBlock | Iterable[pv.DataSet | pv.MultiBlock]) -> pv.DataSet | None:
+    """`append` the blocks and join them at shared nodes, deciding from these
+    blocks alone. A `Dataset` decides once for all its steps instead (see
+    `Dataset` in `_dataset.py`); this is the rule for one step:
 
     Blocks that share a face (Exodus element blocks, CGNS zones, the parts of
     one PVD step) each carry their own copy of the nodes on it. Copies are
@@ -47,30 +83,19 @@ def combine(blocks: pv.MultiBlock | Iterable[pv.DataSet | pv.MultiBlock]) -> pv.
       what a block lacking the field holds, agrees with anything; the fused
       point takes the first finite value, in block order.
 
-    If any point field disagrees on any interface node, the field is
-    discontinuous across the interface and nothing in the step is fused: the
-    blocks are returned appended, exactly as stored, so neither value is
-    averaged away or dropped (the interface then shows in the surface). The
-    decision is all or nothing so that two steps with the same number of
-    points always have the same points in the same order.
-
-    Points keep their order, minus the later copies of fused nodes; cells
-    and cell data are unchanged. A single block is returned as it is.
+    If any point field disagrees on any interface node, nothing is fused and
+    the blocks are returned appended, exactly as stored, so neither value is
+    averaged away or dropped. Points keep their order, minus the later copies
+    of fused nodes; cells and cell data are unchanged. A single block is
+    returned as it is.
     """
-    items = [blocks] if isinstance(blocks, pv.MultiBlock) else blocks
-    parts = [leaf for item in items for leaf in leaves(item)]  # members may be multi-blocks themselves
-    if not parts:
-        return None
-    if len(parts) == 1:
-        return parts[0]
-    parts = [part.copy(deep=False) for part in parts]
-    for attribute in ("point_data", "cell_data"):
-        _align(parts, attribute)
-    appended = pv.merge(parts, merge_points=False)
-    owner = np.repeat(np.arange(len(parts)), [part.n_points for part in parts])
-    if len(owner) != appended.n_points:  # VTK reordered or dropped points: leave them be
-        return appended
-    return _fuse_interfaces(appended, owner)
+    appended = append(blocks)
+    if appended is None or appended.owner is None:
+        return None if appended is None else appended.mesh
+    target = interface_map(appended)
+    if target is None or not fields_agree(appended.mesh, target):
+        return appended.mesh
+    return fuse(appended.mesh, target)
 
 
 def _align(parts: list[pv.DataSet], attribute: str) -> None:
@@ -90,17 +115,20 @@ def _align(parts: list[pv.DataSet], attribute: str) -> None:
                 data[name] = np.full((length, *shape), np.nan)
 
 
-def _fuse_interfaces(mesh: pv.DataSet, owner: np.ndarray) -> pv.DataSet:
-    """`mesh` with the shared nodes of its blocks fused (see `combine`).
-    `owner[i]` is the block point `i` came from."""
-    target = _interface_map(mesh, owner)
-    if target is None:
-        return mesh
+def fields_agree(mesh: pv.DataSet, target: np.ndarray) -> bool:
+    """Whether every point field of `mesh` agrees on the points `target` fuses."""
+    keep = target == np.arange(len(target))
+    return all(_fused_values(np.asarray(mesh.point_data[name]), target, keep) is not None
+               for name in mesh.point_data.keys())
+
+
+def fuse(mesh: pv.DataSet, target: np.ndarray) -> pv.DataSet:
+    """`mesh` with point `i` fused into point `target[i]`; the fields must agree."""
     keep = target == np.arange(len(target))
     fused = {name: _fused_values(np.asarray(mesh.point_data[name]), target, keep)
              for name in mesh.point_data.keys()}
     if any(values is None for values in fused.values()):
-        return mesh
+        raise ValueError("point fields disagree on the points to fuse")
     new_id = np.cumsum(keep) - 1
     remap = new_id[target]
     points = np.asarray(mesh.points)[keep]
@@ -133,9 +161,12 @@ def _fuse_interfaces(mesh: pv.DataSet, owner: np.ndarray) -> pv.DataSet:
     return out
 
 
-def _interface_map(mesh: pv.DataSet, owner: np.ndarray) -> np.ndarray | None:
+def interface_map(appended: Appended) -> np.ndarray | None:
     """For every point, the point it fuses into (itself when it stays), or
     None when nothing fuses. Only geometry and block membership decide here."""
+    mesh, owner = appended
+    if owner is None:
+        return None
     bounds = np.asarray(mesh.bounds, dtype=float)
     diagonal = float(np.linalg.norm(bounds[1::2] - bounds[0::2]))
     locator = vtkStaticPointLocator()

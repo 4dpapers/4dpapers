@@ -10,7 +10,6 @@ import h5py
 import pyvista as pv
 from vtkmodules.vtkIOXdmf2 import vtkXdmfReader
 
-from ._blocks import combine
 from ._dataset import ReaderError
 from ._paths import confined
 from ._registry import Format, register
@@ -273,7 +272,7 @@ def open_xdmf(path: Path, cache_size: int | None) -> PipelineDataset:
         # Writers such as meshio park the shared mesh in a sibling grid of the
         # temporal collection; appending it would duplicate every point.
         if isinstance(output, pv.MultiBlock) and temporal and output.n_blocks == n_grids:
-            return combine(pv.MultiBlock([output[i] for i in temporal]))
+            return pv.MultiBlock([output[i] for i in temporal])
         return output
 
     reader = vtkXdmfReader()

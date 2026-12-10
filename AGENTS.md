@@ -137,10 +137,14 @@ Things that will surprise you:
   closer than 1e-6 of the step's bounding-box diagonal are fused, unless a
   block has two points there. A point field must agree on the copies (within
   1e-6 of its largest magnitude; NaN, as in a block that lacks the field,
-  agrees with anything). If any point field differs across any interface,
-  nothing in that step is fused and both values are kept as stored: such a
-  step has more points than its neighbours. A single block is never changed.
-  (`fourdpapers/readers/_blocks.py::combine`)
+  agrees with anything). The decision is made once per dataset: the blocks
+  are joined only if every step agrees on every interface, and every step of
+  one block layout (points per block) gives the same map, so a moving mesh is
+  joined and blocks that slide apart are not. Otherwise no step is joined and
+  both values are kept as stored. Either way a static mesh has the same
+  points in the same order at every step. The first read of a multi-block
+  dataset reads every step once to decide. A single block is never changed.
+  (`fourdpapers/readers/_dataset.py::Dataset._decide_joins`, `_blocks.py`)
 
 ## 4. Shortcodes
 
