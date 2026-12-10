@@ -27,11 +27,7 @@ def test_every_shortcode_has_a_table():
 
 def test_a_stale_page_is_caught(tmp_path, monkeypatch):
     """Adding an attribute to the parser must make the check fail."""
-    sys.path.insert(0, str(REPO_ROOT / "scripts"))
-    try:
-        import generate_shortcode_reference as gen
-    finally:
-        sys.path.pop(0)
+    import scripts.generate_shortcode_reference as gen
     from fourdpapers.figures import parser
 
     monkeypatch.setitem(parser._KNOWN, "4d-graph", parser._KNOWN["4d-graph"] | {"zoom"})

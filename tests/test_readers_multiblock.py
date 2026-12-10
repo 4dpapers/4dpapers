@@ -6,7 +6,6 @@ CGNS zones and two parts of a PVD step.
 """
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import numpy as np
@@ -15,9 +14,7 @@ import pyvista as pv
 
 from fourdpapers.readers import open_dataset
 from fourdpapers.readers._blocks import MERGE_TOLERANCE, combine
-
-sys.path.insert(0, str(Path(__file__).parent / "data"))
-from handbuilt_generation import Zone, write_cgns, write_exodus  # noqa: E402
+from tests.data.handbuilt_generation import Zone, write_cgns, write_exodus
 
 UNIT = np.array(
     [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]], dtype=float
