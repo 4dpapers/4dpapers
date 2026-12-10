@@ -343,7 +343,8 @@ def test_pvd_parts_with_different_arrays_keep_all_of_them(tmp_path):
     with open_dataset(pvd) as ds:
         assert ds.n_steps == 2
         mesh = ds.mesh(1)
-        assert (mesh.n_points, mesh.n_cells) == (8 + 27, 1 + 40)
+        # One corner of the hexahedron is a node of the block: shared, so 8 + 27 - 1.
+        assert (mesh.n_points, mesh.n_cells) == (8 + 27 - 1, 1 + 40)
         assert ds.fields(1) == Fields(
             point=("random_scalar", "velocity_vector"),
             cell=("elemTag", "fiber", "pressure", "sheet"),
@@ -352,7 +353,7 @@ def test_pvd_parts_with_different_arrays_keep_all_of_them(tmp_path):
         assert np.isfinite(pressure).sum() == 1
         assert np.isnan(pressure).sum() == 40
         assert np.isfinite(mesh.cell_data["fiber"]).all(axis=1).sum() == 40
-        assert mesh.point_data["velocity_vector"].shape == (35, 3)
+        assert mesh.point_data["velocity_vector"].shape == (34, 3)
 
 
 # ── XDMF ───────────────────────────────────────────────────────────────────
@@ -661,7 +662,8 @@ def test_pvd_parts_may_mix_composite_and_plain_members(tmp_path):
     shutil.copy(DATA / "test_data.vtu", tmp_path / "plain.vtu")
     pvd = _pvd(tmp_path, [(0.0, 0, vtm.name), (0.0, 1, "plain.vtu")])
     with open_dataset(pvd) as ds:
-        assert ds.mesh(0).n_points == n_block + 8
+        # The hexahedron's corners are nodes of the 3x3x3 block, so the parts share them.
+        assert (ds.mesh(0).n_points, ds.mesh(0).n_cells) == (n_block, 8 + 1)
 
 
 COMPOSITES_OUTSIDE = {

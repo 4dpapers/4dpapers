@@ -41,6 +41,7 @@ def controls_strip_snippet(
     time_data_b64: dict[str, list[str]] | None = None,
     time_ranges: dict[str, list[float]] | None = None,
     time_idx: int = 0,
+    time_points_b64: list[str] | tuple[str, ...] = (),
     design_aspect: float = 1.5,
 ) -> str:
     """The top bar, orientation widget and controls script of one vtk.js figure.
@@ -146,6 +147,7 @@ def controls_strip_snippet(
         "  var ACTIVE_FIELD=" + _js(active_field) + ", FIELD_DATA=" + _js(field_data_b64 or {})
         + ", FIELD_RANGES=" + _js(field_ranges or {}) + ", TIME_DATA=" + _js(time_data)
         + ", TIME_LABELS=" + _js(list(time_labels)) + ", TIME_GLOBAL_RANGE=" + _js(time_ranges or {})
+        + ", TIME_POINTS=" + _js(list(time_points_b64)) + ", _decodedPoints=[]"
         + ", _decodedFieldData={}, _decodedTimeData={};\n"
     )
 

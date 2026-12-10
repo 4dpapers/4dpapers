@@ -14,6 +14,7 @@ import pyvista as pv
 from vtkmodules.vtkCommonExecutionModel import vtkStreamingDemandDrivenPipeline
 
 from ._dataset import Dataset, ReaderError
+from ._guards import check_ensight_case
 from ._registry import Format, register
 
 Algorithm = Any  # a vtkAlgorithm; vtkmodules ships no usable type stubs
@@ -66,8 +67,17 @@ class PipelineDataset(Dataset):
         self._algorithm = None
 
 
-def _from_pyvista(configure: Callable[[str], pv.BaseReader]) -> Callable[[Path, int | None], Dataset]:
+def _from_pyvista(
+    configure: Callable[[str], pv.BaseReader], check: Callable[[Path], None] | None = None
+) -> Callable[[Path, int | None], Dataset]:
+    """`check` looks at the file before VTK does; it raises `ReaderError` for a file VTK cannot survive."""
+
     def open_(path: Path, cache_size: int | None) -> Dataset:
+        if check is not None:
+            try:
+                check(path)
+            except OSError as exc:
+                raise ReaderError(f"{path}: {exc}") from exc
         try:
             reader = configure(str(path))
         except Exception as exc:
@@ -84,6 +94,6 @@ def _cgns(path: str) -> pv.BaseReader:
     return reader
 
 
-register(Format(name="ensight", suffixes=(".case",), open=_from_pyvista(pv.EnSightReader)))
+register(Format(name="ensight", suffixes=(".case",), open=_from_pyvista(pv.EnSightReader, check_ensight_case)))
 register(Format(name="exodus", suffixes=(".exo", ".e", ".ex2"), open=_from_pyvista(pv.ExodusIIReader)))
 register(Format(name="cgns", suffixes=(".cgns",), open=_from_pyvista(_cgns)))

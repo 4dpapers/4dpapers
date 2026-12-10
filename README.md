@@ -31,6 +31,16 @@ It is published on `127.0.0.1` only, so nothing but your machine can reach it.
 
 ---
 
+## User guide
+
+New to 4Dpapers? The [user guide](docs/guide/getting-started.md) takes you from
+install to a finished paper, and has a page for each topic:
+[shortcodes](docs/guide/shortcodes.md), [data formats](docs/guide/data-formats.md),
+[saved views](docs/guide/saved-views.md) and
+[troubleshooting](docs/guide/troubleshooting.md).
+
+---
+
 ## Without Docker, or from a terminal
 
 4Dpapers is also a Python library with a command line. You need Python 3.11+,
