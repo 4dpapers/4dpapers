@@ -56,7 +56,8 @@ CASES = [
     Case("tests/data/openfoam_tiny/reconstructed/tiny.foam", 3, 12, 2, ("T",), ("T",)),
     Case("tests/data/openfoam_real/decomposed/case.foam", 4, 125, 64, ("T", "U"), ("T", "U")),
     Case("tests/data/openfoam_real/reconstructed/case.foam", 4, 125, 64, ("T", "U"), ("T", "U")),
-    Case("tests/data/openfoam_real/ensight/case.case", 4, 255, 160, (), ("T", "U")),
+    # The volume part and the three patch parts share their boundary nodes: the 125 of the case.
+    Case("tests/data/openfoam_real/ensight/case.case", 4, 125, 160, (), ("T", "U")),
     Case("tests/data/real_formats/box.cgns", 1, 62, 184, (), ()),
     Case("tests/data/pvd_example", 1, 11444, 45304, ("fiber",), ()),
     Case("tests/data/pvd_example/bi_ventricular_fiber.pvd", 1, 11444, 45304, ("fiber",), ()),

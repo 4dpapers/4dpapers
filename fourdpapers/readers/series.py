@@ -14,7 +14,6 @@ from xml.etree import ElementTree
 
 import pyvista as pv
 
-from ._blocks import combine
 from ._dataset import Dataset, ReaderError, check_connectivity
 from ._paths import confined, natural_key
 from ._registry import Format, register
@@ -40,7 +39,7 @@ class FileSeries(Dataset):
             return parts[0]
         for file, part in zip(files, parts):
             check_connectivity(part, file)
-        return combine(parts)
+        return pv.MultiBlock(parts)  # joined by `Dataset`, which decides for every step at once
 
 
 def _time(value: object, index: Path) -> float:

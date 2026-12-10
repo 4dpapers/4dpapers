@@ -15,7 +15,6 @@ import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 from vtkmodules.vtkIOParallel import vtkPOpenFOAMReader
 
-from ._blocks import combine
 from ._dataset import Fields, ReaderError
 from ._registry import Format, register
 from .pipeline import Algorithm, PipelineDataset
@@ -211,8 +210,9 @@ class OpenFOAMDataset(PipelineDataset):
                         f"(present on {donor})"
                     )
 
-    def _internal_mesh(self, output: pv.DataObject) -> pv.DataSet | None:
-        mesh = output[_INTERNAL] if _INTERNAL in output.keys() else combine(output)
+    def _internal_mesh(self, output: pv.DataObject) -> pv.DataSet | pv.MultiBlock | None:
+        # Without an internal mesh the blocks are joined by `Dataset`, for every step at once.
+        mesh = output[_INTERNAL] if _INTERNAL in output.keys() else output
         if self._decomposed and isinstance(mesh, pv.UnstructuredGrid):
             boundary = output["boundary"] if "boundary" in output.keys() else None
             mesh = _merge_processors(mesh, boundary)
