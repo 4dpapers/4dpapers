@@ -77,6 +77,24 @@ fourdpapers serve --workspace my-paper --port 5006
 
 The browser dashboard (section 7). Loopback only unless configured otherwise.
 
+```bash
+fourdpapers doctor --format text
+fourdpapers doctor --project my-paper
+```
+
+Is everything present? One object with `checks`, each `name`, `status` (`ok`,
+`warning`, `error`), `detail` and, unless ok, `fix`. Errors (exit 1, `"ok":
+false`): Python older than 3.11, no Quarto, pyvista or vtk not importable,
+off-screen rendering failing, and with `--project` a directory not wired to
+this installation. Warnings: a Quarto other than the pinned 1.8.27, no
+`lualatex` (PDF only). Node is reported for information (tests only).
+
+Every command takes `--format json|text`, before or after the command. `json`
+is the default, also on a terminal; `text` is a short summary for people
+(`file:line: message` lines for `validate`, a table of fields for `inspect`,
+one line per check for `doctor`) with the same exit status; an error's message
+goes to stderr as `error: ...`. Every subcommand's `--help` ends with examples.
+
 A complete session, as run for this document on a copy of
 `examples/niederer`: `init`, `validate` (4 figures, no errors), `render --to
 html` (26 MB, 8 s), `render --to pdf` (11 MB, 8 s), `snapshot`.
