@@ -116,6 +116,8 @@ def test_quick_export_routes_are_part_of_the_pinned_surface(tmp_path):
     assert [route for route in quick if route not in base] == [
         ("GET", "/quick.html", "public"),
         ("HEAD", "/quick.html", "public"),
+        ("GET", "/quick-assets/(relay\\.js)", "public"),
+        ("HEAD", "/quick-assets/(relay\\.js)", "public"),
         ("GET", "/api/quick-target", "key"),
         ("POST", "/api/quick-init", "key"),
         ("POST", "/api/quick-export", "key"),

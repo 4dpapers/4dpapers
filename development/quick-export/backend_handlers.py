@@ -21,7 +21,8 @@ from pathlib import Path
 from dashboard.compile_plugin import Builds
 from dashboard.http import ApiError, ApiHandler, PublicAssetHandler
 from dashboard.upload_plugin import _parse_preview_stdout, _slugify_fig_id
-from fourdpapers.project import is_valid_fig_id
+from fourdpapers.figure_state import FigureState
+from fourdpapers.project import extension_dir, is_valid_fig_id
 from fourdpapers.publish import PublishError
 
 _DEV_ROOT = Path(__file__).parent
@@ -129,6 +130,8 @@ class QuickInitHandler(QuickHandler):
         target = self.target()
         project = self.cfg.project
         fig_id = _slugify_fig_id(target.stem)
+        # The preview opens on the defaults, so the export must too until the user moves it.
+        FigureState(project).clear(fig_id)
         render = functools.partial(
             self.services.render_preview, target, fig_id, "auto",
             html_only=True, project_root=project.root,
@@ -228,6 +231,7 @@ class QuickExportHandler(QuickHandler):
 
 ROUTES = [
     (r"/quick.html", QuickPageHandler, {"path": str(_DEV_ROOT)}),
+    (r"/quick-assets/(relay\.js)", PublicAssetHandler, {"path": str(extension_dir() / "assets")}),
     (r"/api/quick-target", QuickTargetHandler),
     (r"/api/quick-init", QuickInitHandler),
     (r"/api/quick-export", QuickExportHandler),

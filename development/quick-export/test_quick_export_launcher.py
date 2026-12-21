@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from fourdpapers.figure_state import FigureState
+from fourdpapers.project import extension_dir
 from fourdpapers.publish import PublishResult, RenderFailed
 from tests.test_server_support import ServerTestCase
 
@@ -41,6 +43,7 @@ class NormalServerTest(ServerTestCase):
         assert self.get("/api/quick-target").code == 404
         assert self.post("/api/quick-init").code == 404
         assert self.post("/api/quick-export", {"fig_id": "fig-x"}).code == 404
+        assert self.get("/quick-assets/relay.js").code == 404
 
 
 class QuickModeTest(ServerTestCase):
@@ -84,6 +87,12 @@ class QuickModeTest(ServerTestCase):
         assert page.code == 200 and b"<html" in page.body.lower()
         assert self.data(self.get("/api/quick-target")) == {"target": "case.vtu", "active": True}
 
+    def test_page_loads_the_relay_that_saves_what_the_preview_shows(self):
+        relay = self.get("/quick-assets/relay.js")
+        assert relay.code == 200
+        assert relay.body == (extension_dir() / "assets" / "relay.js").read_bytes()
+        assert self.get("/quick-assets/shortcodes.lua").code == 404
+
     def test_target_response_does_not_reveal_host_paths(self):
         assert str(self.root) not in self.get("/api/quick-target").body.decode()
 
@@ -115,6 +124,21 @@ class QuickModeTest(ServerTestCase):
         assert 'title: "Simula\\u00e7\\u00e3o card\\u00edaca"' in call["qmd"]
         assert '{{< 4d-image src="source/case.vtu" id="fig-case" field="Vm" fields="Vm,p" >}}' in call["qmd"]
         assert list(self.root.glob("quick-export-*.qmd")) == [], "the generated paper must be removed"
+
+    def test_init_starts_from_the_defaults_so_the_preview_and_the_export_agree(self):
+        camera = {"position": [1, 2, 3], "focal_point": [0, 0, 0], "view_up": [0, 0, 1]}
+        self.post("/camera/fig-case", camera)
+        self.post("/field/fig-case", {"field": "p", "time": "5"})
+        self.post("/camera-lock/fig-case", {"locked": True})
+        self.post("/camera/fig-other", camera)
+
+        assert self.post("/api/quick-init").code == 200
+
+        state = FigureState(self.project)
+        assert state.load_camera("fig-case") is None
+        assert state.load_field("fig-case") == {}
+        assert not state.is_locked("fig-case")
+        assert state.load_camera("fig-other") is not None
 
     def test_export_rejects_bad_input_before_rendering(self):
         assert self.post("/api/quick-export", {}).code == 400

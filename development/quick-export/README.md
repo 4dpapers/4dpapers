@@ -27,6 +27,12 @@ The browser also downloads the standalone document. Stopping the launcher
 removes the container and temporary workspace, including QMD, Quarto cache,
 state, media, and intermediate output.
 
+The preview page loads the paper-side relay (`_extensions/4dpaper/assets/relay.js`,
+served at `/quick-assets/relay.js`). It saves the camera, field and time step
+chosen in the preview through `/camera/<id>` and `/field/<id>`, like a paper,
+and the standalone document opens on them. Each page load starts from the
+defaults: initialising the preview clears the figure's saved state.
+
 Quick routes are opt-in. The server loads them only when
 `FOURD_QUICK_TARGET` is set, so the normal dashboard continues to return 404
 for `/quick.html` and `/api/quick-target`.
