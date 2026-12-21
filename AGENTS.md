@@ -77,6 +77,24 @@ fourdpapers serve --workspace my-paper --port 5006
 
 The browser dashboard (section 7). Loopback only unless configured otherwise.
 
+```bash
+fourdpapers doctor --format text
+fourdpapers doctor --project my-paper
+```
+
+Is everything present? One object with `checks`, each `name`, `status` (`ok`,
+`warning`, `error`), `detail` and, unless ok, `fix`. Errors (exit 1, `"ok":
+false`): Python older than 3.11, no Quarto, pyvista or vtk not importable,
+off-screen rendering failing, and with `--project` a directory not wired to
+this installation. Warnings: a Quarto other than the pinned 1.8.27, no
+`lualatex` (PDF only). Node is reported for information (tests only).
+
+Every command takes `--format json|text`, before or after the command. `json`
+is the default, also on a terminal; `text` is a short summary for people
+(`file:line: message` lines for `validate`, a table of fields for `inspect`,
+one line per check for `doctor`) with the same exit status; an error's message
+goes to stderr as `error: ...`. Every subcommand's `--help` ends with examples.
+
 A complete session, as run for this document on a copy of
 `examples/niederer`: `init`, `validate` (4 figures, no errors), `render --to
 html` (26 MB, 8 s), `render --to pdf` (11 MB, 8 s), `snapshot`.
@@ -112,21 +130,39 @@ source (`_extensions/4dpaper`). Python 3.11 or newer. Also needed on `PATH`:
 | meshio | `.msh .med .inp` | one |
 | Point cloud | `.hdf5` (dataset `points`, plus per-point datasets) | one |
 
-Tested against real files in this repository: VTK files, series, PVD,
-directories, XDMF, STL/OBJ/PLY, Gmsh, MED, HDF5, and small hand-built
-OpenFOAM, CGNS and Exodus cases. No large real-world OpenFOAM, Exodus, CGNS or
-EnSight case is in the test suite.
+Tested against files in this repository: VTK files, series, PVD,
+directories, XDMF, STL/OBJ/PLY, Gmsh, MED, HDF5; real OpenFOAM v2412 output
+(decomposed on four processors and reconstructed, `tests/data/openfoam_real`),
+EnSight written by `foamToEnsight`, CGNS written by Gmsh; and small hand-built
+OpenFOAM, CGNS and Exodus cases. No Exodus file from a real Exodus writer yet.
 
 Things that will surprise you:
 
 - A decomposed OpenFOAM case is read in place. If the top level also holds
   reconstructed data with at least as many times, that is read instead.
   Collated `processorsN/` data is refused: run `reconstructPar`.
-- Point values of a decomposed case match the reconstructed read, except at
-  points that sit on both a processor seam and a fixed-value boundary patch.
-- A malformed file can still crash VTK's own reader (XDMF, EnSight, binary
-  PLY). Read untrusted data in a child process; `fourdpapers inspect` is one.
+- A decomposed case reads exactly like its reconstruction, point values on
+  boundaries and processor seams included.
+- Files that misdescribe their own contents (XDMF dimensions or topology that
+  do not match the data, EnSight time sections, binary PLY lists, legacy VTK
+  or HDF5 counts larger than the file) are refused with `ReaderError` before
+  VTK reads them; they used to crash the interpreter. Still read untrusted
+  data in a child process: a structured XDMF grid can declare any size.
 - A vector field is measured by magnitude everywhere: ranges, colours.
+- Blocks of one step (Exodus element blocks, CGNS zones, EnSight parts, the
+  parts of a PVD step, `.vtm` blocks) are joined at the nodes they share, so
+  no face between two blocks shows in a figure. Nodes of different blocks
+  closer than 1e-6 of the step's bounding-box diagonal are fused, unless a
+  block has two points there. A point field must agree on the copies (within
+  1e-6 of its largest magnitude; NaN, as in a block that lacks the field,
+  agrees with anything). The decision is made once per dataset: the blocks
+  are joined only if every step agrees on every interface, and every step of
+  one block layout (points per block) gives the same map, so a moving mesh is
+  joined and blocks that slide apart are not. Otherwise no step is joined and
+  both values are kept as stored. Either way a static mesh has the same
+  points in the same order at every step. The first read of a multi-block
+  dataset reads every step once to decide. A single block is never changed.
+  (`fourdpapers/readers/_dataset.py::Dataset._decide_joins`, `_blocks.py`)
 
 ## 4. Shortcodes
 
@@ -161,8 +197,10 @@ comments and the escaped form `{{{< ... >}}}` are ignored. `id` must match
 - A panel cell without `idN` is skipped with a warning.
 - The colour range of a field is the reader's range over every `stride`-th
   step of the source, so every figure of one source reads on one scale.
-- An interactive figure animates values on fixed geometry. A mesh that moves
-  between steps is drawn correctly by `4d-video` and in PDF, not in HTML.
+- A mesh that moves between steps (same points, new positions) moves in the
+  live figure too: each frame carries the point positions as well as the
+  values. A mesh whose number of points changes between steps keeps the shape
+  of the step it opens on in HTML (`4d-video` and PDF draw every step's own).
 - A figure embeds at most 5 to 20 timeline frames depending on mesh size: the
   first and last steps that have the figure's fields, and always the step it
   opens on.

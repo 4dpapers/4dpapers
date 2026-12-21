@@ -1,0 +1,5 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+  Written for the 4Dpapers test suite (not derived from an OpenFOAM tutorial).
+\*---------------------------------------------------------------------------*/
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+DT 0.05;

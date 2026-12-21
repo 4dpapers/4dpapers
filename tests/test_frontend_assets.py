@@ -26,6 +26,9 @@ import pytest
 REPO = Path(__file__).resolve().parents[1]
 STATIC = REPO / "dashboard" / "static"
 PHOSPHOR_CSS = STATIC / "vendor" / "phosphor" / "phosphor.css"
+# The Quick Export page also loads the paper-side relay, which its routes serve from the extension.
+QUICK_ASSETS = "/quick-assets/"
+EXTENSION_ASSETS = REPO / "_extensions" / "4dpaper" / "assets"
 
 # Every page the server can send that loads dashboard assets.
 PAGES = [
@@ -56,6 +59,8 @@ def referenced_urls(page: Path) -> list[str]:
 
 def asset_file(url: str) -> Path:
     path = url.split("?", 1)[0]
+    if path.startswith(QUICK_ASSETS):
+        return EXTENSION_ASSETS / path[len(QUICK_ASSETS):]
     assert path.startswith("/assets/"), url
     return STATIC / path[len("/assets/"):]
 
@@ -124,7 +129,7 @@ def test_every_script_and_stylesheet_is_a_vendored_file_that_exists(page):
     urls = referenced_urls(page)
     assert urls, f"{page.name} loads no assets"
     for url in urls:
-        assert url.startswith("/assets/"), f"{page.name} loads {url}, which is not served from /assets/"
+        assert url.startswith(("/assets/", QUICK_ASSETS)), f"{page.name} loads {url}, which is not served by the app"
         assert asset_file(url).is_file(), f"{page.name} loads {url}, which does not exist"
 
 

@@ -392,6 +392,189 @@ def test_render_failure_carries_the_log(run, workspace):
     assert any("absent.vtu" in line for line in result["log"])
 
 
+# ── doctor ────────────────────────────────────────────────────────────────────
+
+
+def _checks(result) -> dict:
+    return {check["name"]: check for check in result["checks"]}
+
+
+def _fake_quarto(directory: Path, version: str) -> Path:
+    directory.mkdir(exist_ok=True)
+    script = directory / "quarto"
+    script.write_text(f"#!/bin/sh\necho {version}\n")
+    script.chmod(0o755)
+    return directory
+
+
+def test_doctor_reports_every_check_in_one_object(run):
+    code, result = run("doctor")
+    checks = _checks(result)
+    assert {"python", "quarto", "lualatex", "node", "pyvista", "vtk", "offscreen"} <= set(checks)
+    for check in result["checks"]:
+        assert check["status"] in ("ok", "warning", "error") and check["detail"]
+        assert ("fix" in check) == (check["status"] != "ok")
+    assert checks["python"]["status"] == "ok" and checks["pyvista"]["status"] == "ok"
+    assert checks["vtk"]["status"] == "ok" and checks["offscreen"]["status"] == "ok", checks["offscreen"]
+    # ok and the exit status follow the errors, and only the errors.
+    assert result["ok"] == (code == 0) == all(c["status"] != "error" for c in result["checks"])
+
+
+def test_doctor_warns_about_a_quarto_that_is_not_the_pinned_one(run, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{_fake_quarto(tmp_path / 'bin', '1.7.0')}{os.pathsep}{os.environ['PATH']}")
+    code, result = run("doctor")
+    quarto = _checks(result)["quarto"]
+    assert quarto["status"] == "warning" and "1.7.0" in quarto["detail"] and "1.8.27" in quarto["detail"]
+    assert "1.8.27" in quarto["fix"]
+    assert code == (0 if result["ok"] else 1) and "quarto" not in result.get("error", "")
+
+
+def test_doctor_accepts_the_pinned_quarto(run, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{_fake_quarto(tmp_path / 'bin', '1.8.27')}{os.pathsep}{os.environ['PATH']}")
+    _, result = run("doctor")
+    assert _checks(result)["quarto"]["status"] == "ok"
+
+
+def test_doctor_fails_without_quarto_and_only_warns_without_lualatex(run, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    monkeypatch.setattr(cli, "find_quarto", lambda: None)
+    code, result = run("doctor")
+    checks = _checks(result)
+    assert checks["quarto"]["status"] == "error" and "https://quarto.org" in checks["quarto"]["fix"]
+    assert checks["lualatex"]["status"] == "warning" and "PDF" in checks["lualatex"]["detail"]
+    assert checks["node"]["status"] == "ok"  # tests only: informational
+    assert code == 1 and result["ok"] is False and "quarto" in result["error"]
+
+
+def test_doctor_runs_the_project_wiring_check(run, tmp_path):
+    (tmp_path / "bare").mkdir()
+    _, bare = run("doctor", "--project", tmp_path / "bare")
+    project = _checks(bare)["project"]
+    assert project["status"] == "error" and "fourdpapers init" in project["fix"]
+    assert bare["ok"] is False
+
+    code, _ = run("init", tmp_path / "wired")
+    assert code == 0
+    _, wired = run("doctor", "--project", tmp_path / "wired")
+    assert _checks(wired)["project"]["status"] == "ok"
+    assert "project" not in _checks(run("doctor")[1])
+
+    _, absent = run("doctor", "--project", tmp_path / "nowhere")
+    assert _checks(absent)["project"]["status"] == "error"
+
+
+# ── --format text ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def run_text(capsys, monkeypatch, tmp_path):
+    """Run the command in-process; returns (exit code, stdout, stderr) as text."""
+    for name in _PROJECT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    def invoke(*argv) -> tuple[int, str, str]:
+        capsys.readouterr()
+        code = cli.main([str(arg) for arg in argv])
+        captured = capsys.readouterr()
+        return code, captured.out, captured.err
+
+    return invoke
+
+
+def test_json_stays_the_default_and_can_be_asked_for(run, run_text):
+    assert run("inspect", NIEDERER_SERIES)[1]["ok"] is True
+    code, out, _ = run_text("--format", "json", "inspect", NIEDERER_SERIES)
+    assert code == 0 and json.loads(out)["ok"] is True
+
+
+def test_format_is_accepted_after_the_command_too(run_text):
+    code, out, _ = run_text("inspect", NIEDERER_SERIES, "--format", "text")
+    assert code == 0 and not out.lstrip().startswith("{")
+
+
+def test_inspect_as_text_is_a_table_of_fields(run_text):
+    code, out, _ = run_text("--format", "text", "inspect", NIEDERER_SERIES, "--all-steps")
+    assert code == 0
+    lines = out.splitlines()
+    header = next(line for line in lines if line.split()[:2] == ["FIELD", "ASSOCIATION"])
+    assert "COMPONENTS" in header and "RANGE" in header
+    vm = next(line for line in lines if line.split()[:1] == ["Vm"])
+    assert "point" in vm
+    assert any("steps" in line for line in lines[:4])
+
+
+def test_inspect_failure_as_text_keeps_the_exit_status(run_text, tmp_path):
+    code, out, err = run_text("--format", "text", "inspect", tmp_path / "missing.vtk")
+    assert code == 1 and "error:" in err and out == ""
+
+
+def test_validate_as_text_prints_file_line_message(run_text, workspace):
+    main = workspace / "main.qmd"
+    main.write_text(
+        main.read_text() + "\n\n" + shortcode("4d-image", id="bad", src="data/niederer/niederer.vtk.series", field="Nope"),
+        encoding="utf-8",
+    )
+    code, out, err = run_text("--format", "text", "validate", main)
+    assert code == 1
+    issue = next(line for line in out.splitlines() if "unknown-field" in line or "Nope" in line)
+    assert issue.startswith("main.qmd:") and issue.split(":")[1].isdigit() and "Nope" in issue
+    assert "problem" in err
+
+
+def test_validate_as_text_for_a_good_paper(run_text, workspace):
+    code, out, _ = run_text("--format", "text", "validate", workspace / "main.qmd")
+    assert code == 0 and "no problems" in out.lower() and "1 figure" in out
+
+
+def test_doctor_as_text_is_one_line_per_check(run_text, tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"{_fake_quarto(tmp_path / 'bin', '1.7.0')}{os.pathsep}{os.environ['PATH']}")
+    code, out, _ = run_text("--format", "text", "doctor")
+    lines = out.splitlines()
+    quarto = next(line for line in lines if line.startswith("warning") and "quarto" in line)
+    assert "1.7.0" in quarto
+    assert any(line.startswith("ok") and "python" in line for line in lines)
+    assert any(line.strip().startswith("fix:") and "1.8.27" in line for line in lines)
+    assert code in (0, 1)
+
+
+def test_other_commands_have_a_text_summary(run_text, tmp_path):
+    code, out, _ = run_text("--format", "text", "init", tmp_path / "w")
+    assert code == 0 and str(tmp_path / "w") in out and not out.lstrip().startswith("{")
+    code, out, _ = run_text(
+        "--format", "text", "snapshot", NIEDERER_SERIES, "--field", "Vm", "-o", tmp_path / "s.png")
+    assert code == 0 and str(tmp_path / "s.png") in out and "Vm" in out
+    code, out, _ = run_text("--format", "text", "state", "list", "--project", tmp_path / "w")
+    assert code == 0 and not out.lstrip().startswith("{")
+
+
+def test_a_bad_format_is_a_usage_error(tmp_path):
+    out = subprocess.run(
+        [sys.executable, "-m", "fourdpapers", "--format", "yaml", "doctor"], capture_output=True, text=True, cwd=tmp_path)
+    assert out.returncode == 2 and "usage:" in out.stderr and out.stdout == ""
+
+
+# ── help ──────────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "command", ["inspect", "snapshot", "init", "validate", "render", "state", "doctor", "serve"])
+def test_every_subcommand_help_has_examples(command, tmp_path):
+    out = subprocess.run(
+        [sys.executable, "-m", "fourdpapers", command, "--help"], capture_output=True, text=True, cwd=tmp_path, timeout=60)
+    assert out.returncode == 0, out.stderr
+    assert "Examples:" in out.stdout and f"fourdpapers {command}" in out.stdout.split("Examples:")[1]
+
+
+def test_help_examples_keep_their_line_breaks(tmp_path):
+    out = subprocess.run(
+        [sys.executable, "-m", "fourdpapers", "snapshot", "--help"], capture_output=True, text=True, cwd=tmp_path)
+    commands = [line.strip() for line in out.stdout.split("Examples:")[1].splitlines() if line.strip()]
+    # Two examples, each whole on its own line (the default formatter would re-wrap them into prose).
+    assert len(commands) == 2 and all(line.startswith("fourdpapers snapshot ") for line in commands)
+    assert "--field Vm --time last -o /tmp/vm.png" in commands[0]
+
+
 # ── The command as installed ──────────────────────────────────────────────────
 
 

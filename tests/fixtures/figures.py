@@ -80,6 +80,7 @@ class FigureHtml:
     field_data: dict
     time_data: dict
     selector_fields: list[str]
+    time_points: list[str]
 
     @property
     def step_on_load(self) -> int | None:
@@ -113,6 +114,7 @@ def read_figure_html(path: Path) -> FigureHtml:
         time_labels=_json_after(controls, "TIME_LABELS="),
         field_data=_json_after(controls, "FIELD_DATA="),
         time_data=_json_after(controls, "TIME_DATA="),
+        time_points=_json_after(controls, "TIME_POINTS="),
         selector_fields=re.findall(r'<option value="([^"]*)"', select.group(1)) if select else [],
     )
 

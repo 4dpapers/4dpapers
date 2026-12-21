@@ -377,6 +377,9 @@
   </div>
 </div>
 
+<!-- The paper-side relay saves the camera, field and step moved in the preview -->
+<script>window.FOURD_STATE_BACKEND = true;</script>
+<script src="/quick-assets/relay.js"></script>
 <script>
 (function () {
   'use strict';
@@ -421,9 +424,22 @@
       .replace(/"/g, '&quot;');
   }
 
+  // A proxy or gateway answers with an HTML page; say so instead of a parse error.
+  function readJson(response) {
+    return response.text().then(function (text) {
+      try {
+        return JSON.parse(text);
+      } catch (e) {
+        var status = [response.status, response.statusText].join(' ').trim();
+        throw new Error('The server did not answer with JSON (HTTP ' + status + ').');
+      }
+    });
+  }
+
   // ── Show figure in iframe ───────────────────────────────────────────
   function showFigure(figId) {
     var src = '/state/figures/' + encodeURIComponent(figId) + '.html?t=' + Date.now();
+    iframe.setAttribute('data-fourd-fig', figId);
     iframe.src = src;
     iframe.style.display = 'block';
     placeholder.style.display = 'none';
@@ -433,7 +449,7 @@
 
   // Step 1: get target info
   fetch('/api/quick-target')
-    .then(function (r) { return r.json(); })
+    .then(readJson)
     .then(function (data) {
       if (!data.active) {
         showError('No simulation target set. See development/quick-export/README.md.');
@@ -445,7 +461,7 @@
 
       // Step 2: render the figure
       return fetch('/api/quick-init', { method: 'POST' })
-        .then(function (r) { return r.json(); })
+        .then(readJson)
         .then(function (init) {
           if (!init || init.status !== 'ok') {
             throw new Error(init && init.error ? init.error : 'Init failed');
@@ -494,7 +510,7 @@
     })
       .then(function (r) {
         if (!r.ok) {
-          return r.json().then(function (e) {
+          return readJson(r).then(function (e) {
             throw new Error(e.error || ('Server error ' + r.status));
           });
         }

@@ -122,6 +122,39 @@ def values_on_reference(reference, fields: PointFields, field: str) -> np.ndarra
     return as_point_scalar(nearest.point_data["v"])
 
 
+def positions_on_reference(reference, surface) -> np.ndarray | None:
+    """The points of `reference` (the surface a figure displays) as they are in
+    `surface`, the same mesh at another step."""
+    points = np.asarray(surface.points)
+    if SURFACE_POINT_IDS in reference.point_data:
+        counts = reference.field_data[SOURCE_POINT_COUNT] if SOURCE_POINT_COUNT in reference.field_data else ()
+        if len(counts) == 1 and int(counts[0]) == len(points):
+            return points[np.asarray(reference.point_data[SURFACE_POINT_IDS]).astype(np.int64)]
+        return None
+    return points if len(points) == reference.n_points else None
+
+
+def geometry_moves(session, steps, step: int) -> bool:
+    """True when the mesh at any of `steps` has the points of the mesh at `step`, moved."""
+    try:
+        shown = session.dataset.mesh(step)
+    except (IndexError, ReaderError):
+        return False
+    base = np.asarray(shown.points)
+    bounds = shown.bounds
+    tolerance = 1e-9 * max(bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4], 1e-30)
+    for other in steps:
+        if other == step:
+            continue
+        try:
+            mesh = session.dataset.mesh(other)
+        except (IndexError, ReaderError):
+            continue
+        if mesh.n_points == len(base) and np.abs(np.asarray(mesh.points) - base).max() > tolerance:
+            return True
+    return False
+
+
 class _LRU:
     def __init__(self, maxsize: int) -> None:
         self._maxsize = maxsize
@@ -337,6 +370,8 @@ class FigureView:
     steps: tuple[int, ...]
     ranges: dict[str, tuple[float, float]]
     reference: object = dataclass_field(repr=False)
+    # True when the mesh's points move between the steps of the timeline.
+    moving: bool = False
 
     @property
     def frame(self) -> int:
@@ -360,6 +395,16 @@ class FigureView:
         if at_step is None:
             return None
         return values_on_reference(self.reference, at_step, self.field if field is None else field)
+
+    def positions(self, step: int) -> np.ndarray | None:
+        """Where the displayed surface's points are at `step`; None when that
+        step's surface is not the same mesh (another number of points)."""
+        if self.reference is None:
+            return None
+        at_step = self.session.fields_at(step)
+        if at_step is None:
+            return None
+        return positions_on_reference(self.reference, at_step.surface)
 
     def describe(self) -> dict:
         """A JSON-serialisable summary (written next to the figure)."""
@@ -428,8 +473,11 @@ def _resolve(
             )
 
     switchable = tuple(dict.fromkeys(f for f in ((field,) + tuple(fields)) if f))
+    moving = geometry_moves(session, candidate_steps(session, switchable, stride), step)
     if steps is None:
-        budget = _values_per_frame(reference) + extra_values_per_frame if frame_budget else None
+        # A moving mesh embeds three coordinates per point in every frame too.
+        per_frame = _values_per_frame(reference) * (4 if moving else 1)
+        budget = per_frame + extra_values_per_frame if frame_budget else None
         steps = timeline_steps(session, switchable, stride, step, budget)
 
     # A field has one colour scale per source: over every candidate step, not
@@ -447,7 +495,7 @@ def _resolve(
 
     return FigureView(
         session=session, field=field, fields=switchable, step=step,
-        steps=tuple(steps), ranges=ranges, reference=reference,
+        steps=tuple(steps), ranges=ranges, reference=reference, moving=moving,
     )
 
 

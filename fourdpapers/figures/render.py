@@ -11,6 +11,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from .frontend import controls_strip_snippet, multi_actor_extension_snippet, video_html_document
 from .mesh import add_surface
 from .state import apply_camera, camera_of, load_camera
@@ -89,17 +91,28 @@ def _write_figure_html(html: str, injected: str, output_path: Path) -> None:
     sign_output_html(output_path)
 
 
-def _timeline_payload(view: FigureView) -> tuple[list[str], dict[str, list[str]]]:
-    """Time labels and, per field, one base64 frame for every timeline step."""
+def _timeline_payload(view: FigureView) -> tuple[list[str], dict[str, list[str]], list[str]]:
+    """Time labels; per field, one base64 frame for every timeline step; and,
+    when the mesh moves, its point positions at every step."""
     if not view.has_timeline:
-        return [], {}
+        return [], {}, []
     labels = [view.session.time_label(step) for step in view.steps]
     frames: dict[str, list[str]] = {name: [] for name in view.fields if name in view.ranges}
     for step in view.steps:
         for name, encoded in frames.items():
             values = view.values(name, step)
             encoded.append("" if values is None else _b64(values))
-    return labels, frames
+    positions: list[str] = []
+    if view.moving:
+        for step in view.steps:
+            at_step = view.positions(step)
+            positions.append("" if at_step is None else _b64(np.asarray(at_step).reshape(-1)))
+        if not any(positions):
+            positions = []
+        elif not all(positions):
+            _log(f"WARNING: the mesh of {view.session.src.name} changes its number of points between steps; "
+                 "the live figure moves only through the steps that keep it.")
+    return labels, frames, positions
 
 
 def _controls(view: FigureView, fig_id: str, *, show_lock_btn: bool, show_orientation: bool) -> str:
@@ -110,9 +123,10 @@ def _controls(view: FigureView, fig_id: str, *, show_lock_btn: bool, show_orient
         if values is not None:
             field_data[name] = _b64(values)
     ranges = {name: list(view.ranges[name]) for name in switchable}
-    labels, frames = _timeline_payload(view)
+    labels, frames, positions = _timeline_payload(view)
     if frames:
-        _log(f"{fig_id}: embedded {len(view.steps)} timesteps × {len(frames)} field(s).")
+        moving = " and the moving mesh" if positions else ""
+        _log(f"{fig_id}: embedded {len(view.steps)} timesteps × {len(frames)} field(s){moving}.")
     return controls_strip_snippet(
         fig_id,
         show_lock_btn=show_lock_btn,
@@ -126,6 +140,7 @@ def _controls(view: FigureView, fig_id: str, *, show_lock_btn: bool, show_orient
         time_data_b64=frames,
         time_ranges=ranges if frames else {},
         time_idx=view.frame,
+        time_points_b64=positions if frames else [],
         design_aspect=WINDOW_SIZE[0] / WINDOW_SIZE[1],
     )
 

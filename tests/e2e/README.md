@@ -17,7 +17,9 @@ The compile test renders a figure from `examples/niederer`, so it needs Quarto
 and the Python rendering dependencies, and takes tens of seconds.
 
 `test_quick_export.py` targets a running Quick Export container and is opt-in
-(`FOURD_QUICK_URL`).
+(`FOURD_QUICK_URL`). `test_quick_preview_state.py` starts the server in Quick
+Export mode on the Niederer series and checks that the export opens on the
+camera, field and step chosen in the preview.
 
 ## Deployment Smoke
 

@@ -17,7 +17,8 @@
 
   // The backend only exists when the dashboard serves the paper. An exported
   // standalone file keeps working (panel sync, local lock) but saves nothing.
-  var CAN_PERSIST = /(^|\/)output\//.test(window.location.pathname);
+  // Quick Export is not served under output/, so its page declares the backend.
+  var CAN_PERSIST = window.FOURD_STATE_BACKEND === true || /(^|\/)output\//.test(window.location.pathname);
 
   // Figure frames share this page's origin (same-origin src or srcdoc). A
   // file:// page has an opaque origin that cannot be named, hence the wildcard.

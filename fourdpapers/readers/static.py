@@ -13,6 +13,7 @@ import pyvista as pv
 from vtkmodules.vtkIOXML import vtkXMLPPolyDataReader, vtkXMLPStructuredGridReader
 
 from ._dataset import Dataset, ReaderError
+from ._guards import check_legacy_vtk
 from ._paths import confined
 from ._ply import check_ply
 from ._registry import Format, register
@@ -40,6 +41,12 @@ def _read_ply_gz(path: Path) -> pv.DataSet:
 
 
 def _read_vtk(path: Path) -> pv.DataSet:
+    return pv.read(str(path))
+
+
+def _read_legacy_vtk(path: Path) -> pv.DataSet:
+    # The legacy reader sizes its arrays by the counts in the header, whatever the file holds.
+    check_legacy_vtk(path)
     return pv.read(str(path))
 
 
@@ -79,7 +86,7 @@ def _read_with(reader_class: Callable[[], object]) -> Callable[[Path], pv.DataSe
 
 
 _READERS: dict[str, Callable[[Path], pv.DataSet | pv.MultiBlock]] = {
-    ".vtk": _read_vtk,
+    ".vtk": _read_legacy_vtk,
     ".vtu": _read_vtk,
     ".vtp": _read_vtk,
     ".vti": _read_vtk,

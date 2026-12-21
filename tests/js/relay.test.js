@@ -82,6 +82,7 @@ function loadRelay(options = {}) {
     clearInterval: () => {},
   };
   window.parent = parent || window;
+  if (options.stateBackend) window.FOURD_STATE_BACKEND = true;
 
   // Elements the relay creates itself (the camera overlay). An iframe among
   // them is found by later frame lookups, as it would be in a real document.
@@ -380,6 +381,23 @@ test('an exported standalone page never calls the backend but still syncs and ac
   // An opaque file:// origin cannot be named as a postMessage target.
   assert.equal(second.received[0].origin, '*');
   assert.deepEqual(first.received.map((r) => r.message.type).sort(), ['4dpaper-camera-ack', '4dpaper-lock-state']);
+});
+
+test('a served page outside output/ saves only when it declares a state backend', async () => {
+  const frame = makeFrame({ 'data-fourd-fig': 'fig-a' });
+  const undeclared = loadRelay({ frames: [frame], pathname: '/quick.html' });
+  undeclared.post(frame.contentWindow, { type: '4dpaper-camera', fig_id: 'fig-a', camera: CAMERA });
+  await undeclared.settle();
+  assert.deepEqual(undeclared.requests, []);
+
+  const declared = loadRelay({ frames: [frame], pathname: '/quick.html', stateBackend: true });
+  declared.post(frame.contentWindow, { type: '4dpaper-camera', fig_id: 'fig-a', camera: CAMERA });
+  declared.post(frame.contentWindow, { type: '4dpaper-field-update', fig_id: 'fig-a', data: { field: 'U', time: 3 } });
+  await declared.settle();
+  assert.deepEqual(declared.requests, [
+    { url: '/camera/fig-a', method: 'POST', body: CAMERA },
+    { url: '/field/fig-a', method: 'POST', body: { field: 'U', time: '3' } },
+  ]);
 });
 
 test('replies to frames of a served page name the page origin, never the wildcard', async () => {

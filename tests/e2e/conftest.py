@@ -1,6 +1,7 @@
 """Fixtures for browser tests: a real server on a throwaway workspace, and a browser."""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import socket
@@ -55,9 +56,9 @@ def workspace(tmp_path_factory) -> Path:
     return root
 
 
-@pytest.fixture(scope="module")
-def server(workspace) -> str:
-    """Base URL of a dashboard server running on `workspace`."""
+@contextlib.contextmanager
+def serving(workspace: Path, **environment: str):
+    """Run the real server on `workspace` and yield its base URL."""
     port = _free_port()
     env = {
         **os.environ,
@@ -65,6 +66,7 @@ def server(workspace) -> str:
         "FOURD_BIND_ADDRESS": "127.0.0.1",
         "FOURD_BUILD_RATE_PER_MINUTE": "1000",
         "PYTHONDONTWRITEBYTECODE": "1",
+        **environment,
     }
     env.pop("FOURD_API_KEY", None)
     log_path = workspace.parent / "server.log"
@@ -96,6 +98,36 @@ def server(workspace) -> str:
             process.wait(timeout=10)
         except subprocess.TimeoutExpired:
             process.kill()
+
+
+@pytest.fixture(scope="module")
+def server(workspace) -> str:
+    """Base URL of a dashboard server running on `workspace`."""
+    with serving(workspace) as base:
+        yield base
+
+
+@pytest.fixture(scope="module")
+def quick_workspace(tmp_path_factory) -> Path:
+    """A Quick Export workspace: initialised as the entrypoint does, the series staged under source/."""
+    root = tmp_path_factory.mktemp("quick-workspace")
+    subprocess.run(
+        [sys.executable, "-m", "fourdpapers", "init", str(root), "--no-starter"],
+        cwd=REPO, check=True, capture_output=True,
+    )
+    shutil.copytree(NIEDERER, root / "source")
+    return root
+
+
+@pytest.fixture(scope="module")
+def quick_server(quick_workspace, tmp_path_factory) -> str:
+    """Base URL of a server in Quick Export mode on the staged series."""
+    with serving(
+        quick_workspace,
+        FOURD_QUICK_TARGET=str(quick_workspace / "source" / "niederer.vtk.series"),
+        FOURD_QUICK_OUTPUT=str(tmp_path_factory.mktemp("quick-retained")),
+    ) as base:
+        yield base
 
 
 # Module scope, not session: Playwright's sync API keeps an asyncio loop

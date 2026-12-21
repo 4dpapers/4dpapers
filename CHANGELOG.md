@@ -1,5 +1,34 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- `fourdpapers doctor` checks Python, Quarto (against the pinned 1.8.27),
+  `lualatex`, Node, pyvista, vtk and off-screen rendering, and with
+  `--project DIR` the project wiring `validate` checks. Each check has a
+  status and, when not ok, a one-sentence fix; only errors make it exit 1.
+- `--format text` on every command prints a short summary for people
+  (`file:line: message` for `validate`, a field table for `inspect`, one line
+  per check for `doctor`). JSON stays the default, also on a terminal.
+- Every subcommand's `--help` ends with usage examples.
+
+### Fixed
+
+- Malformed data files no longer crash the interpreter inside VTK's readers:
+  XDMF whose dimensions or topology do not match its data, EnSight cases with
+  inconsistent time sections, binary PLY with lying list counts, legacy VTK
+  and HDF5 files declaring more than they hold are refused with a
+  `ReaderError` naming the problem (#21).
+- A mesh that moves between steps now moves in the live figure, not only in
+  the PDF and the video (#24).
+- Narrow live figures (time-series frames, panel cells) get a colour bar with
+  a few smaller labels instead of eight colliding ones, and the axes widget
+  moves to the top so it no longer covers the bar's first label (#38).
+- A decomposed OpenFOAM case reads exactly like its reconstruction, also at
+  processor seams on fixed-value boundaries (#32). Tested on real OpenFOAM
+  v2412 output now in the suite (#35).
+
 ## 0.2.0 — 2026-12-08
 
 A restructuring of the whole code base ("agent-ready core", PR #20), followed

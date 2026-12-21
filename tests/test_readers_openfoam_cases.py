@@ -380,9 +380,10 @@ def test_seam_values_are_the_plain_average_of_the_cells_around_the_point(tmp_pat
         assert mesh.point_data["T"][centre].tolist() == [12.5]
 
 
-def test_seam_points_off_the_boundary_stay_exact_when_walls_are_fixed_value(tmp_path):
-    # A whole mesh gives boundary points the patch value, not the cell average. Seam points that
-    # are also on a patch are the one place the decomposed read cannot follow that; all others must.
+def test_every_point_is_exact_when_walls_are_fixed_value(tmp_path):
+    # A whole mesh gives boundary points the mean of the boundary face values around them (here
+    # the patch value), and interior points the mean of their cells. A decomposed read must do
+    # the same everywhere, seam points on a wall included.
     points, cells = grid(4, 4, 4)
     rng = np.random.default_rng(3)
     fields = {"0": {"T": [float(v) for v in rng.uniform(0, 100, len(cells))]}}
@@ -403,6 +404,5 @@ def test_seam_points_off_the_boundary_stay_exact_when_walls_are_fixed_value(tmp_
         got = np.asarray(b.point_data["T"], dtype=float)[order_b]
         inside = ((where > 0) & (where < 4)).all(axis=1)
         assert inside.sum() == 27
-        assert np.abs(got - want)[inside].max() <= 1e-9
         assert (want[~inside] == 1000.0).all()
-        assert (got[~inside] == 1000.0).any()  # boundary points away from the seams keep the patch value
+        assert np.abs(got - want).max() <= 1e-9

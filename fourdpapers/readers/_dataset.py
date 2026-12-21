@@ -12,7 +12,7 @@ import numpy as np
 import pyvista as pv
 from vtkmodules.util.numpy_support import vtk_to_numpy
 
-from ._blocks import combine, leaves
+from ._blocks import Appended, append, fields_agree, fuse, interface_map, leaves
 
 DEFAULT_CACHE_SIZE = 4
 
@@ -50,6 +50,12 @@ class Dataset(ABC):
       `None` keeps all). While a step is cached, `mesh(step)` returns the
       same object.
     * After `close()` every read raises `ReaderError`.
+    * A step made of several blocks is appended into one mesh, and the
+      blocks are joined at the nodes they share (see `_blocks.combine` for
+      when two copies of a node are one) once for the whole dataset: only if
+      every step agrees on every interface, so that every step has the same
+      points in the same order. The first multi-block read reads every step
+      once to decide (see `_decide_joins`).
     """
 
     def __init__(
@@ -68,6 +74,8 @@ class Dataset(ABC):
         self._names: dict[int, Fields] = {}
         self._ranges: dict[tuple[int, str, Association], tuple[float, float] | None] = {}
         self._closed = False
+        # Block layout -> join map, decided on the first multi-block read; {} joins nothing.
+        self._joins: dict[tuple[int, ...], np.ndarray] | None = None
 
     @abstractmethod
     def _read(self, step: int) -> pv.DataSet | pv.MultiBlock:
@@ -198,7 +206,7 @@ class Dataset(ABC):
         except (Exception, SystemExit) as exc:
             raise ReaderError(f"{self.path}: cannot read step {step}: {exc}") from exc
         check_connectivity(raw, self.path)
-        mesh = combine(raw) if isinstance(raw, pv.MultiBlock) else raw
+        mesh = self._joined(step, raw) if isinstance(raw, pv.MultiBlock) else raw
         if mesh is None or mesh.n_points <= 0:
             raise ReaderError(f"{self.path}: step {step} contains no points")
         self._names[step] = Fields(
@@ -206,6 +214,47 @@ class Dataset(ABC):
             cell=tuple(sorted(mesh.cell_data.keys())),
         )
         return mesh
+
+    def _joined(self, step: int, raw: pv.MultiBlock) -> pv.DataSet | None:
+        appended = append(raw)
+        if appended is None or appended.owner is None:
+            return None if appended is None else appended.mesh
+        if self._joins is None:
+            self._joins = self._decide_joins(step, appended)
+        target = self._joins.get(appended.layout)
+        return appended.mesh if target is None else fuse(appended.mesh, target)
+
+    def _decide_joins(self, first: int, appended: Appended) -> dict[tuple[int, ...], np.ndarray]:
+        """The join map of each block layout, or {} when no step is joined.
+
+        Each step's map comes from its own geometry (a moving mesh has new
+        positions at every step). The blocks are joined only if every step
+        of one layout has the same map, and every step's point fields agree
+        on it; otherwise no step is joined, and every step keeps its blocks as
+        stored. Steps that cannot be read, or hold one block, do not vote.
+        """
+        maps: dict[tuple[int, ...], np.ndarray | None] = {}
+        for step in range(self.n_steps):
+            if step == first:
+                current = appended
+            else:
+                try:
+                    raw = self._read(step)
+                except (Exception, SystemExit):
+                    continue
+                current = append(raw) if isinstance(raw, pv.MultiBlock) else None
+                if current is None or current.owner is None:
+                    continue
+            target = interface_map(current)
+            layout = current.layout
+            if layout in maps:
+                known = maps[layout]
+                if (known is None) != (target is None) or (target is not None and not np.array_equal(known, target)):
+                    return {}
+            maps[layout] = target
+            if target is not None and not fields_agree(current.mesh, target):
+                return {}
+        return {layout: target for layout, target in maps.items() if target is not None}
 
     def _peek(self, step: int) -> pv.DataSet:
         """The step's mesh without inserting it into, or reordering, the cache."""
