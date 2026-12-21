@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-21
+
+**Upgrading from 0.2.0:** multi-block datasets (Exodus blocks, CGNS zones,
+EnSight parts, PVD parts, `.vtm`) now have fewer points, because blocks are
+joined where they share nodes; see "Changed".
 
 ### Added
 
@@ -12,6 +16,17 @@
   (`file:line: message` for `validate`, a field table for `inspect`, one line
   per check for `doctor`). JSON stays the default, also on a terminal.
 - Every subcommand's `--help` ends with usage examples.
+- A user guide under `docs/guide/`: getting started, shortcodes, data
+  formats, saved views and troubleshooting. The shortcode attribute tables are
+  generated from the parser.
+
+### Changed
+
+- Multi-block datasets are joined at the nodes their blocks share, so the
+  faces between blocks no longer show (#22). The decision is made once per
+  dataset: blocks are joined only if every step's point fields agree on every
+  interface, otherwise no step is joined and both values are kept. The first
+  read of a multi-block dataset reads every step once.
 
 ### Fixed
 
@@ -28,6 +43,11 @@
 - A decomposed OpenFOAM case reads exactly like its reconstruction, also at
   processor seams on fixed-value boundaries (#32). Tested on real OpenFOAM
   v2412 output now in the suite (#35).
+- XDMF attributes the file leaves empty are left out instead of shown as
+  uninitialised values.
+- Quick Export: the exported HTML opens on the camera, field and step chosen
+  in the preview, a reply that is not JSON is reported with its HTTP status,
+  and a failed save leaves no temporary file in the output directory.
 
 ## 0.2.0 — 2026-12-08
 
