@@ -173,6 +173,19 @@ def test_retain_html_copies_only_a_named_html_artifact(tmp_path):
         backend._retain_html(tmp_path / "missing.html", "fig-case.html", str(output))
 
 
+def test_a_failed_retain_leaves_no_temporary_file_in_the_output_directory(tmp_path):
+    backend = _load_backend()
+    source = tmp_path / "fig-case.html"
+    source.write_text("<html>figure</html>", encoding="utf-8")
+    output = tmp_path / "retained"
+    output.mkdir()
+    (output / "fig-case.html").mkdir()  # the copy succeeds, the replace cannot overwrite a directory
+
+    with pytest.raises(OSError):
+        backend._retain_html(source, "fig-case.html", str(output))
+    assert sorted(path.name for path in output.iterdir()) == ["fig-case.html"]
+
+
 def test_export_filename_is_ascii_and_shortcode_values_are_unambiguous():
     backend = _load_backend()
     assert backend._safe_html_stem("Simulação cardíaca") == "Simulacao-cardiaca"

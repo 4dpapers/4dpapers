@@ -60,8 +60,11 @@ def _retain_html(source: Path, filename: str, output: str | None) -> Path:
 
     destination = output_dir / filename
     temporary = output_dir / f".{filename}.tmp"
-    shutil.copyfile(source, temporary)
-    temporary.replace(destination)
+    try:
+        shutil.copyfile(source, temporary)
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)  # still there only when the copy or replace failed
     return destination
 
 

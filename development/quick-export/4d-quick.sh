@@ -11,7 +11,7 @@
 #
 # What it does:
 #   1. Validates the target path
-#   2. Creates a disposable workspace and mounts the target source read-only
+#   2. Creates a disposable workspace and mounts the target's directory read-only
 #   3. Waits for the server to become healthy
 #   4. Opens quick.html in Chrome/Edge App Mode (native-feeling window)
 #   5. Retains only the figure HTML and standalone document HTML
@@ -50,10 +50,16 @@ while [[ $# -gt 0 ]]; do
       echo "  Opens Quick Export for the given simulation case or file."
       echo "  Supported formats: .foam, .vtu, .vtp, .stl, .obj, .ply, .exo, .xdmf, …"
       echo ""
+      echo "  The directory that contains the target (for a case directory, its parent)"
+      echo "  is mounted read-only, not just the target: readers open companions beside"
+      echo "  it. An .xdmf needs its .h5, a .series or .pvd index its step files, a .foam"
+      echo "  marker its case directory. Everything in that directory is visible to the"
+      echo "  container, so keep the data in a folder of its own."
+      echo ""
       echo "  Options:"
       echo "    --port PORT         Port to expose (default: 5007)"
       echo "    --output-dir DIR    Retained HTML directory"
-      echo "                        (default: <source-parent>/4dpapers-exports)"
+      echo "                        (default: 4dpapers-exports in the mounted directory)"
       echo "    --no-browser        Start without opening a browser"
       exit 0 ;;
     -*) echo -e "${RED}Unknown option: $1${NC}" >&2; exit 1 ;;
